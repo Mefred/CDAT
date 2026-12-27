@@ -20,6 +20,7 @@ An empty output queue causes exponential decay toward silence, followed by re-pr
 |---|---|
 |in, out|Device frames, in each device's own sample rate|
 |hops, voiced|Processed hops and successful voiced observations|
+|shaped|Analysis frames with supported turbulence transport, including partial startup and flush frames|
 |drops, discarded|Internal samples rejected on capture and queued samples cleared on recovery|
 |underruns|Playback starvation events after startup|
 |late, held, faded|Late worker hops, FIR reuse hops and emergency hops|

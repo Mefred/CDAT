@@ -3,6 +3,8 @@ from array import array
 import cmath
 import math
 import os
+import random
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -38,14 +40,18 @@ def check(directory, rate):
     subprocess.run(["cc", "-DPIC", "-shared", "-fPIC", "-O2", *flags, HERE / "clock.c",
                     "-lasound", "-o", "libasound_module_pcm_cdatclock.so"],
                    cwd=directory, check=True)
-    values = vowel(rate, 125)
+    rng = random.Random(411)
+    values = vowel(rate, 125) * 2 + [rng.uniform(-0.1, 0.1) for _ in range(rate * 3)]
     raw = array(kind, values if kind == "f" else (int(x * scale) for x in values))
-    (directory / "input.raw").write_bytes(raw.tobytes() * 5)
+    (directory / "input.raw").write_bytes(raw.tobytes())
     config = directory / "alsa.conf"
     config.write_text('</usr/share/alsa/alsa.conf>\npcm.!default { type cdatclock }\n')
     env = dict(os.environ, ALSA_CONFIG_PATH=str(config), ALSA_PLUGIN_DIR=str(directory))
-    subprocess.run([CDAT, "live", "--profile", "voice.cdvp", "--seconds", "3"],
-                   cwd=directory, env=env, check=True, timeout=10)
+    session = subprocess.run([CDAT, "live", "--profile", "voice.cdvp", "--seconds", "3"],
+                   cwd=directory, env=env, check=True, timeout=10,
+                             stderr=subprocess.PIPE, text=True)
+    print(session.stderr)
+    assert int(re.findall(r"shaped=(\d+)", session.stderr)[-1]) > 50
     samples = [x / scale for x in array(kind, (directory / "output.raw").read_bytes())]
     assert len(samples) > rate * 2
     assert all(math.isfinite(x) and abs(x) <= 1 for x in samples)
@@ -64,6 +70,10 @@ if __name__ == "__main__":
         with wave.open(str(folder / "target.wav"), "wb") as target:
             target.setparams((1, 2, 48000, 0, "NONE", ""))
             target.writeframes(array("h", (int(v * 32768) for v in vowel(48000, 160))).tobytes())
+            rng = random.Random(113)
+            noise = [rng.uniform(-0.1, 0.1) for _ in range(24001)]
+            target.writeframes(array("h", (int((v - u) * 32768)
+                                           for u, v in zip(noise, noise[1:]))).tobytes())
         subprocess.run([CDAT, "compile", "target.wav", "--output", "voice.cdvp"],
                        cwd=folder, check=True)
         for sample_rate in (48000, 44100):

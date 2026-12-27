@@ -201,9 +201,10 @@ pub fn live_for(
                     stats.hops.load(Relaxed),
                 ];
                 eprintln!(
-                    "frames in={} out={} hops={} voiced={} drops={} discarded={} underruns={} late={} held={} faded={} limited={} max_us={}",
+                    "frames in={} out={} hops={} voiced={} shaped={} drops={} discarded={} underruns={} late={} held={} faded={} limited={} max_us={}",
                     current[0], current[1], current[2],
                     stats.voiced.load(Relaxed),
+                    stats.shaped.load(Relaxed),
                     stats.drops.load(Relaxed),
                     stats.discarded.load(Relaxed),
                     stats.starved.load(Relaxed),

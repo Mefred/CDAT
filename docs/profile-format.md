@@ -1,4 +1,6 @@
-# CDVP 1.0 · experimental oral subset
+# CDVP 1.0 and 1.1
+
+## CDVP 1.0 oral layout
 
 Little endian. All offsets are bytes. The reader accepts only this canonical layout, at most 4096 bytes. Changes to payload semantics require a version bump. All unspecified bytes are zero.
 

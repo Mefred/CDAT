@@ -1,6 +1,7 @@
 pub mod masks;
 use cdat_core::*;
-use rustfft::{num_complex::Complex32 as C, Fft, FftPlanner};
+pub use rustfft::num_complex::Complex32 as C;
+use rustfft::{Fft, FftPlanner};
 use std::sync::Arc;
 
 pub struct Bank {
@@ -71,7 +72,7 @@ impl Bank {
     pub fn process_pair(
         &mut self,
         x: &Block,
-        split: impl FnOnce(i64, &[C; FFT], &mut [C; FFT]),
+        split: impl FnOnce(i64, &mut [C; FFT], &mut [C; FFT]),
     ) -> (Block, Block) {
         self.process_inner(x, |t, _, bins, branch| {
             branch.fill(C::default());

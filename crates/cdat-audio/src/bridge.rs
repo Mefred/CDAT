@@ -24,6 +24,7 @@ pub struct Stats {
     pub held: AtomicUsize,
     pub faded: AtomicUsize,
     pub voiced: AtomicUsize,
+    pub shaped: AtomicUsize,
     pub limited: AtomicUsize,
     pub peak_us: AtomicUsize,
     pub captured: AtomicUsize,
@@ -258,6 +259,9 @@ impl Worker {
         self.stats
             .voiced
             .store(self.engine.voiced as usize, Relaxed);
+        self.stats
+            .shaped
+            .store(self.engine.shaped as usize, Relaxed);
         self.stats
             .limited
             .store(self.engine.limited as usize, Relaxed);

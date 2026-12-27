@@ -1,6 +1,6 @@
 # CDAT
 
-Constrained Differential Acoustic Transport is an experimental deterministic voice conversion engine written in Rust. The first CDVP profile stores oral voiced observations and requires no inference service or original recording at runtime.
+Constrained Differential Acoustic Transport is an experimental deterministic voice conversion engine written in Rust. CDVP profiles store oral voiced observations and optional fricative envelopes. Live conversion requires no inference service or original recording.
 
 Use only recordings you have permission to process. Treat profiles as sensitive voice data.
 
@@ -11,6 +11,8 @@ target/release/cdat inspect target.cdvp
 target/release/cdat validate target.cdvp
 cargo test --workspace
 ```
+
+The compiler writes CDVP 1.0 for oral-only recordings and CDVP 1.1 when it detects sustained broadband turbulence. Use clean recordings with voiced speech and several sustained fricatives. A profile still requires at least one reliable voiced observation.
 
 The compiler accepts a WAV or a flat directory of WAV files, averages channels and resamples to 48 kHz. It reports rejected files and missing coverage. See the [binary specification](docs/profile-format.md). Synthetic tests exercise numerical properties. Speaker similarity and naturalness remain unverified.
 

@@ -148,8 +148,8 @@ fn main() -> Result<()> {
             };
             let y = cdat_bench::process(&mut engine, &x, cmd == "benchmark");
             eprintln!(
-                "voiced hops {}, limited samples {}, peak reduction {:.3}",
-                engine.voiced, engine.limited, engine.max_reduction
+                "voiced hops {}, noise frames {}, limited samples {}, peak reduction {:.3}",
+                engine.voiced, engine.shaped, engine.limited, engine.max_reduction
             );
             if cmd == "test-identity" {
                 let error = x

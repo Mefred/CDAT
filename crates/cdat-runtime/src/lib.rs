@@ -1,3 +1,4 @@
+mod noise;
 use cdat_analysis::{stream, HISTORY};
 use cdat_core::*;
 use cdat_dsp::{
@@ -51,6 +52,8 @@ pub enum Budget {
 pub struct Engine {
     bank: Bank,
     separator: Separator,
+    noise: noise::Shaper,
+    pub shaped: u64,
     history: History,
     solver: Solver,
     synth: Synth,
@@ -84,6 +87,7 @@ impl Engine {
     /// A discontinuity invalidates phase and overlap, but not the speaker baseline.
     pub fn discontinuity(&mut self) {
         self.bank.reset();
+        self.noise = noise::Shaper::default();
         self.separator.reset();
         self.history.0.fill(0.);
         self.solver = Solver::default();
@@ -100,10 +104,14 @@ impl Engine {
         let samples = &mut self.history.0;
         samples.copy_within(HOP.., 0);
         samples[HISTORY - HOP..].copy_from_slice(&clean);
+        let Some(p) = &self.profile else {
+            return self.bank.process(&clean, |_, _, _| {});
+        };
         let mut estimate = None;
-        let (dry, eligible) = self.bank.process_pair(&clean, |start, bins, branch| {
+        let (base, eligible) = self.bank.process_pair(&clean, |start, bins, branch| {
             if budget == Budget::FadeToDry {
                 self.separator.reset();
+                self.noise = noise::Shaper::default();
                 return;
             }
             if start >= 0 {
@@ -113,8 +121,15 @@ impl Engine {
             let masks = self.separator.analyze(bins, pitch);
             branch.copy_from_slice(bins);
             apply_mask(branch, &masks, |m| m.harmonic + 0.65 * m.residual);
+            let periodic = estimate.map_or(0., |e| e.confidence);
+            if self
+                .noise
+                .apply(bins, &masks, &p.noise, self.strength * (1. - periodic))
+            {
+                self.shaped += 1;
+            }
         });
-        let Some(p) = &self.profile else { return dry };
+
         let state = estimate.map(|e| {
             self.voiced += 1;
             let v = self.solver.solve(p, e.formants);
@@ -134,7 +149,7 @@ impl Engine {
         // Add only the change in the eligible branch. The complementary
         // turbulence, transient and reserved residual stay phase aligned.
         std::array::from_fn(|i| {
-            let x = dry[i] + (wet[i] - eligible[i]);
+            let x = base[i] + (wet[i] - eligible[i]);
             if !x.is_finite() {
                 return 0.;
             }

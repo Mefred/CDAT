@@ -81,5 +81,76 @@ fn flow() {
         "target third harmonic must dominate source third"
     );
     run(&["benchmark", "--input", "source.wav", "--profile", "a.cdvp"]);
+    // With no target turbulence observations the oral profile must preserve
+    // unvoiced input. A high-pass target should shift energy upward.
+    let corpus = dir.join("corpus");
+    std::fs::create_dir_all(&corpus).unwrap();
+    std::fs::copy(dir.join("target.wav"), corpus.join("target.wav")).unwrap();
+    let mut seed = 51u32;
+    let noise: Vec<f32> = (0..24000)
+        .map(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed as i32 as f32 / 21474836480.
+        })
+        .collect();
+    for (file, highpass) in [
+        (dir.join("noise.wav"), false),
+        (corpus.join("hiss.wav"), true),
+    ] {
+        let mut writer = hound::WavWriter::create(
+            file,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 48000,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            },
+        )
+        .unwrap();
+        let mut last = 0.;
+        for &v in &noise {
+            writer
+                .write_sample(if highpass { v - last } else { v })
+                .unwrap();
+            last = v;
+        }
+        writer.finalize().unwrap();
+    }
+    run(&["compile", "corpus", "--output", "noise.cdvp"]);
+    assert_eq!(std::fs::read(dir.join("a.cdvp")).unwrap()[6], 0);
+    assert_eq!(std::fs::read(dir.join("noise.cdvp")).unwrap()[6], 1);
+    run(&["validate", "noise.cdvp"]);
+    let render = |profile: &str| {
+        run(&[
+            "convert",
+            "noise.wav",
+            "--profile",
+            profile,
+            "--output",
+            "render.wav",
+        ]);
+        hound::WavReader::open(dir.join("render.wav"))
+            .unwrap()
+            .samples::<f32>()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+    };
+    let dry = render("a.cdvp");
+    let shaped = render("noise.cdvp");
+    assert!(noise.iter().zip(&dry).all(|(x, y)| (x - y).abs() < 2e-6));
+    let brightness = |x: &[f32]| {
+        x.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum::<f32>()
+            / x.iter().map(|v| v * v).sum::<f32>()
+    };
+    assert!(
+        brightness(&shaped) > brightness(&dry) + 0.01,
+        "{} vs {}",
+        brightness(&shaped),
+        brightness(&dry)
+    );
+    let similarity = shaped.iter().zip(&dry).map(|(x, y)| x * y).sum::<f32>()
+        / (shaped.iter().map(|x| x * x).sum::<f32>() * dry.iter().map(|x| x * x).sum::<f32>())
+            .sqrt();
+    assert!(similarity > 0.95);
     std::fs::remove_dir_all(dir).unwrap();
 }

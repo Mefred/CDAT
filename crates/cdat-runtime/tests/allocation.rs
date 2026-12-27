@@ -12,7 +12,10 @@ fn processing_does_not_allocate() {
             frames: 1,
             pitch: [100., 150., 220.],
             rms: 0.1,
-            noise: vec![],
+            noise: vec![cdat_profile::NoiseRegion {
+                observations: 25,
+                power: [0.125; 8],
+            }],
             vertices: vec![Vertex {
                 formants: [500., 1500., 2500.],
                 confidence: 1.,
@@ -52,6 +55,15 @@ fn processing_does_not_allocate() {
             assert_ne!(dry, y);
         }
     }
+    let mut seed = 31u32;
+    for _ in 0..30 {
+        let noise = std::array::from_fn(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed as i32 as f32 / 21474836480.
+        });
+        assert!(e.process(&noise).iter().all(|s| s.is_finite()));
+    }
+    assert!(e.shaped > 0);
     e.discontinuity();
     for _ in 0..10 {
         assert_eq!(e.process(&[0.; 120]), [0.; 120]);
