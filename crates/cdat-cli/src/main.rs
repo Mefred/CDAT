@@ -99,10 +99,15 @@ fn main() -> Result<()> {
             } else {
                 make_engine()?
             };
-            cdat_audio::live(
+            let seconds = device("--seconds")?.map(str::parse::<u32>).transpose()?;
+            if seconds == Some(0) {
+                return Err("--seconds must be positive".into());
+            }
+            cdat_audio::live_for(
                 engine,
                 device("--input-device")?,
                 device("--output-device")?,
+                seconds.map(|v| std::time::Duration::from_secs(v.into())),
             )?
         }
         #[cfg(not(feature = "live"))]

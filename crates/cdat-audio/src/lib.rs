@@ -1,48 +1,84 @@
 #![cfg(feature = "live")]
+mod bridge;
+use bridge::{Capture, Playback, Stats};
 use cdat_core::*;
 use cdat_runtime::Engine;
 use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
-    BufferSize, Device, SampleFormat, SampleRate, StreamConfig,
+    BufferSize, Device, FromSample, SampleFormat, SampleRate, SizedSample, Stream, StreamConfig,
 };
-use rtrb::RingBuffer;
 use std::{
     sync::{
-        atomic::{AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicBool, Ordering::Relaxed},
         Arc,
     },
     time::{Duration, Instant},
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+struct Endpoint {
+    config: StreamConfig,
+    format: SampleFormat,
+}
+impl Endpoint {
+    fn describe(&self) -> String {
+        format!(
+            "{} Hz {:?} {}ch {:?}",
+            self.config.sample_rate.0, self.format, self.config.channels, self.config.buffer_size
+        )
+    }
+}
 pub fn devices() -> Result<()> {
+    let mut found = false;
     for d in cpal::default_host().devices()? {
-        println!(
-            "{}  input={} output={}",
-            d.name()?,
-            config(&d, true).is_ok(),
-            config(&d, false).is_ok()
-        );
+        let desc = |input| {
+            config(&d, input)
+                .map(|v| v.describe())
+                .unwrap_or_else(|_| "unavailable".into())
+        };
+        println!("{}  input={} output={}", d.name()?, desc(true), desc(false));
+        found = true;
+    }
+    if !found {
+        eprintln!("No audio devices enumerated. Check audio drivers and permissions.")
     }
     Ok(())
 }
-fn config(d: &Device, input: bool) -> Result<StreamConfig> {
-    let usable = |c: &cpal::SupportedStreamConfigRange| {
-        c.sample_format() == SampleFormat::F32
-            && c.min_sample_rate().0 <= RATE as u32
-            && c.max_sample_rate().0 >= RATE as u32
-            && c.channels() > 0
-    };
-    let range = if input {
-        d.supported_input_configs()?.find(usable)
+fn config(d: &Device, input: bool) -> Result<Endpoint> {
+    let ranges: Vec<_> = if input {
+        d.supported_input_configs()?.collect()
     } else {
-        d.supported_output_configs()?.find(usable)
+        d.supported_output_configs()?.collect()
+    };
+    for rate in [RATE as u32, 44100] {
+        for format in [
+            SampleFormat::F32,
+            SampleFormat::I16,
+            SampleFormat::I32,
+            SampleFormat::U16,
+        ] {
+            let range = ranges
+                .iter()
+                .filter(|c| {
+                    c.sample_format() == format
+                        && c.min_sample_rate().0 <= rate
+                        && c.max_sample_rate().0 >= rate
+                        && c.channels() > 0
+                })
+                .min_by_key(|c| c.channels());
+            if let Some(range) = range {
+                let mut cfg = (*range).with_sample_rate(SampleRate(rate)).config();
+                if let cpal::SupportedBufferSize::Range { min, max } = range.buffer_size() {
+                    cfg.buffer_size = BufferSize::Fixed((HOP as u32).clamp(*min, *max));
+                }
+                return Ok(Endpoint {
+                    config: cfg,
+                    format,
+                });
+            }
+        }
     }
-    .ok_or("requires 48 kHz float audio")?;
-    let mut cfg = range.with_sample_rate(SampleRate(RATE as u32)).config();
-    if let cpal::SupportedBufferSize::Range { min, max } = range.buffer_size() {
-        cfg.buffer_size = BufferSize::Fixed((HOP as u32).clamp(*min, *max));
-    }
-    Ok(cfg)
+    Err("requires 48 or 44.1 kHz float32, int16, int32 or uint16 audio".into())
 }
 fn select(name: Option<&str>, input: bool) -> Result<Device> {
     let h = cpal::default_host();
@@ -54,89 +90,121 @@ fn select(name: Option<&str>, input: bool) -> Result<Device> {
     } else {
         h.default_output_device()
     };
-    device.ok_or("audio device unavailable".into())
+    device.ok_or("audio device unavailable, check cdat devices".into())
 }
-#[derive(Default)]
-struct Stats {
-    drops: AtomicUsize,
-    empty: AtomicUsize,
-    errors: AtomicUsize,
+fn errors(stats: Arc<Stats>) -> impl FnMut(cpal::StreamError) {
+    move |_| {
+        stats.errors.fetch_add(1, Relaxed);
+    }
 }
-pub fn live(mut engine: Engine, input: Option<&str>, output: Option<&str>) -> Result<()> {
+fn input_stream<T: SizedSample>(
+    d: &Device,
+    cfg: &StreamConfig,
+    mut capture: Capture,
+    stats: Arc<Stats>,
+) -> Result<Stream>
+where
+    f32: FromSample<T>,
+{
+    let channels = cfg.channels as usize;
+    Ok(d.build_input_stream(
+        cfg,
+        move |data: &[T], _| capture.write(data, channels),
+        errors(stats),
+        None,
+    )?)
+}
+fn output_stream<T: SizedSample + FromSample<f32>>(
+    d: &Device,
+    cfg: &StreamConfig,
+    mut playback: Playback,
+    stats: Arc<Stats>,
+) -> Result<Stream> {
+    let channels = cfg.channels as usize;
+    Ok(d.build_output_stream(
+        cfg,
+        move |data: &mut [T], _| playback.read(data, channels),
+        errors(stats),
+        None,
+    )?)
+}
+macro_rules! open_stream {
+    ($open:ident,$device:expr,$endpoint:ident,$bridge:ident,$stats:ident) => {
+        match $endpoint.format {
+            SampleFormat::F32 => $open::<f32>($device, &$endpoint.config, $bridge, $stats.clone()),
+            SampleFormat::I16 => $open::<i16>($device, &$endpoint.config, $bridge, $stats.clone()),
+            SampleFormat::I32 => $open::<i32>($device, &$endpoint.config, $bridge, $stats.clone()),
+            SampleFormat::U16 => $open::<u16>($device, &$endpoint.config, $bridge, $stats.clone()),
+            _ => Err("unsupported sample format".into()),
+        }
+    };
+}
+pub fn live(engine: Engine, input: Option<&str>, output: Option<&str>) -> Result<()> {
+    live_for(engine, input, output, None)
+}
+pub fn live_for(
+    engine: Engine,
+    input: Option<&str>,
+    output: Option<&str>,
+    duration: Option<Duration>,
+) -> Result<()> {
     let mic = select(input, true)?;
     let speaker = select(output, false)?;
     let ic = config(&mic, true)?;
     let oc = config(&speaker, false)?;
-    eprintln!("input {ic:?}, output {oc:?}. Press Ctrl-C to stop.");
-    let (mut tx, mut rx) = RingBuffer::new(HOP * 4);
-    let (mut send, mut receive) = RingBuffer::new(HOP * 4);
-    let stats = Arc::new(Stats::default());
-    let incoming = stats.clone();
-    let outgoing = stats.clone();
-    let on_error = || {
-        let s = stats.clone();
-        move |_: cpal::StreamError| {
-            s.errors.fetch_add(1, Relaxed);
-        }
-    };
-    let capture = mic.build_input_stream(
-        &ic,
-        move |samples: &[f32], _| {
-            for frame in samples.chunks_exact(ic.channels as usize) {
-                if tx
-                    .push(frame.iter().sum::<f32>() / ic.channels as f32)
-                    .is_err()
-                {
-                    incoming.drops.fetch_add(1, Relaxed);
+    let (source, mut worker, sink, stats) = bridge::connect(
+        engine,
+        ic.config.sample_rate.0 as usize,
+        oc.config.sample_rate.0 as usize,
+    );
+    let capture = open_stream!(input_stream, &mic, ic, source, stats)?;
+    let playback = open_stream!(output_stream, &speaker, oc, sink, stats)?;
+    eprintln!(
+        "Input {}  {}\nOutput {}  {}\nPress Ctrl-C to stop.",
+        mic.name()?,
+        ic.describe(),
+        speaker.name()?,
+        oc.describe()
+    );
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| -> Result<()> {
+        capture.play()?;
+        playback.play()?;
+        let handle = scope.spawn(|| {
+            while !stop.load(Relaxed) {
+                if !worker.tick() {
+                    std::thread::sleep(Duration::from_micros(100));
                 }
             }
-        },
-        on_error(),
-        None,
-    )?;
-    let playback = speaker.build_output_stream(
-        &oc,
-        move |samples: &mut [f32], _| {
-            for frame in samples.chunks_exact_mut(oc.channels as usize) {
-                frame.fill(receive.pop().unwrap_or_else(|_| {
-                    outgoing.empty.fetch_add(1, Relaxed);
-                    0.
-                }));
+        });
+        let start = Instant::now();
+        let mut last = start;
+        let mut counts = [0; 3];
+        let result = loop {
+            std::thread::sleep(Duration::from_millis(25));
+            if stats.errors.load(Relaxed) > 0 || handle.is_finished() {
+                break Err("audio stream or worker stopped".into());
             }
-        },
-        on_error(),
-        None,
-    )?;
-    capture.play()?;
-    playback.play()?;
-    let mut last = Instant::now();
-    let mut misses = 0;
-    loop {
-        if stats.errors.load(Relaxed) > 0 {
-            return Err("audio stream error".into());
-        }
-        if rx.slots() >= HOP && send.slots() >= HOP {
-            let x = std::array::from_fn(|_| rx.pop().unwrap_or_default());
-            let t = Instant::now();
-            let y = engine.process(&x);
-            if t.elapsed() > Duration::from_micros(2500) {
-                misses += 1
+            let done = duration.is_some_and(|limit| start.elapsed() >= limit);
+            if last.elapsed().as_secs() >= 2 || done {
+                let current = [
+                    stats.captured.load(Relaxed),
+                    stats.played.load(Relaxed),
+                    stats.hops.load(Relaxed),
+                ];
+                eprintln!("frames in={} out={} hops={} voiced={} drops={} underruns={} late={} held={} faded={} limited={} max_us={}",current[0],current[1],current[2],stats.voiced.load(Relaxed),stats.drops.load(Relaxed),stats.starved.load(Relaxed),stats.late.load(Relaxed),stats.held.load(Relaxed),stats.faded.load(Relaxed),stats.limited.load(Relaxed),stats.peak_us.load(Relaxed));
+                if last.elapsed().as_secs() >= 2 && current.iter().zip(counts).any(|(x, y)| *x == y)
+                {
+                    break Err("audio stopped advancing, check selected devices".into());
+                }
+                if done {
+                    break Ok(());
+                }
+                counts = current;
+                last = Instant::now();
             }
-            for s in y {
-                let _ = send.push(s);
-            }
-        } else {
-            std::thread::sleep(Duration::from_micros(100));
-        }
-        if last.elapsed().as_secs() >= 5 {
-            eprintln!(
-                "input drops {} output silent frames {} late hops {} limited samples {}",
-                stats.drops.load(Relaxed),
-                stats.empty.load(Relaxed),
-                misses,
-                engine.limited
-            );
-            last = Instant::now();
-        }
-    }
+        };
+        stop.store(true, Relaxed);
+        result
+    })
 }
