@@ -135,3 +135,29 @@ fn spectrum_requires_valid_normalized_powers_and_coverage() {
         }
     }
 }
+
+#[test]
+fn upper_formants_require_spectrum_coverage_and_order() {
+    let mut p = Profile::decode(REFERENCE).unwrap();
+    p.high_fraction = Some(0.2);
+    p.upper_formants = Some([1750., 2950.]);
+    p.frames = 1000;
+    assert!(p.encode().is_err());
+    p.spectrum = Some([1. / 9.; 9]);
+    p.frames = 999;
+    assert!(p.encode().is_err());
+    p.frames = 1000;
+    let data = p.encode().unwrap();
+    assert_eq!(data[6], 4);
+    assert_eq!(Profile::decode(&data).unwrap(), p);
+    let base = u64::from_le_bytes(data[136..144].try_into().unwrap()) as usize;
+    for (offset, bad) in [(56, f32::NAN), (56, 499.), (60, 1800.), (60, 5001.)] {
+        let mut bytes = data.clone();
+        bytes[base + offset..base + offset + 4].copy_from_slice(&bad.to_le_bytes());
+        let end = bytes.len() - 32;
+        bytes[end..].fill(0);
+        let hash = Sha256::digest(&bytes);
+        bytes[end..].copy_from_slice(&hash);
+        assert!(Profile::decode(&bytes).is_err());
+    }
+}

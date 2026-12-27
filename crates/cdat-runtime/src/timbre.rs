@@ -4,7 +4,7 @@ use cdat_core::*;
 use cdat_dsp::Bank;
 
 #[derive(Default)]
-struct Bell {
+pub(super) struct Bell {
     band: f32,
     low: f32,
     gain: f32,
@@ -13,10 +13,18 @@ struct Bell {
 
 impl Bell {
     fn apply(&mut self, block: &mut Block, goal: f32) {
+        self.filter(block, goal, 0.48);
+    }
+    pub fn center(&mut self, hz: f32) {
+        self.g = (std::f32::consts::PI * hz / RATE as f32).tan();
+    }
+    pub fn fixed(&mut self, block: &mut Block, gain: f32, k: f32) {
+        self.gain = gain;
+        self.filter(block, gain, k);
+    }
+    fn filter(&mut self, block: &mut Block, goal: f32, k: f32) {
         let g = self.g;
         // Trapezoidal state-variable bandpass with unity center response.
-        // Only the output multiplier changes, leaving the poles fixed.
-        let k = 0.48;
         let norm = 1. / (1. + g * (g + k));
         let change = (goal - self.gain).clamp(-0.012, 0.012);
         for (i, x) in block.iter_mut().enumerate() {

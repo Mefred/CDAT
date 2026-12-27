@@ -1,4 +1,4 @@
-# CDVP 1.0 through 1.3
+# CDVP 1.0 through 1.4
 
 ## CDVP 1.0 oral layout
 
@@ -49,3 +49,9 @@ Each accepted 40 ms window starts two cascaded 600 Hz high-pass sections at zero
 Minor 3 extends BASE to one 56-byte record. Bytes 0–19 retain the 1.2 fields. Bytes 20–55 contain nine f32 voiced power fractions in ascending frequency order. Each must be finite in [0,1] and their sum must be within 1e-5 of one. All 1.2 coverage and optional noise rules apply. The extra fields fit in the previous alignment gap. The canonical reader verifies stride, length, padding and digest. Older readers reject minor 3.
 
 Use the final 960 samples of each accepted oral window at the compiler's 10 ms cadence. Multiply by sin²(πi/960), zero pad to 1024, then sum squared complex magnitudes over half-open bands with FFT bin edges 3, 6, 10, 15, 23, 35, 52, 78, 116, 176. Each bin spans 46.875 Hz. If summed band energy E exceeds 1e-12, add each band power divided by √E to its accumulator. This weights normalized frames by amplitude and limits the influence of loud outliers compared with power weighting. Normalize the pooled f64 powers to unit sum before casting to f32. Without usable band energy, retain version 1.2 for recordings meeting the 500-frame threshold.
+
+## CDVP 1.4 upper formants
+
+Minor 4 extends BASE to one 64-byte record. Bytes 0–55 retain all 1.3 fields. The two appended little-endian f32 values at offsets 56 and 60 are the independent upper medians of the second and third LPC peaks in Hz. Select element floor(N/2) in each sorted coordinate over all accepted oral observations, including repeated points. Rare extreme vertices would bias these estimates if used in place of the whole corpus.
+
+Require at least 1,000 accepted frames, finite F2 in 500–3500 Hz and F3 in 1300–5000 Hz with a gap of at least 100 Hz. Keep the 1.3 spectrum and coverage checks. The fields occupy the remaining alignment gap. Older readers reject this version. Neither a phonetic label nor a measured vocal tract length can be inferred from these statistics alone.

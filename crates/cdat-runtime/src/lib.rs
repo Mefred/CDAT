@@ -2,6 +2,7 @@ mod envelope;
 mod noise;
 mod subpitch;
 mod timbre;
+mod tract;
 use cdat_analysis::{observe, Period, HISTORY};
 use cdat_core::*;
 use cdat_dsp::{
@@ -158,6 +159,7 @@ pub struct Engine {
     solver: Solver,
     synth: Synth,
     grains: Grains,
+    tract: tract::Tract,
     envelope: envelope::Envelope,
     subpitch: subpitch::Subpitch,
     timbre: timbre::Timbre,
@@ -197,6 +199,7 @@ impl Engine {
         self.solver = Solver::default();
         self.synth = Synth::default();
         self.grains = Grains::default();
+        self.tract = tract::Tract::default();
         self.envelope = envelope::Envelope::default();
         self.subpitch = subpitch::Subpitch::default();
         self.timbre = timbre::Timbre::default();
@@ -257,6 +260,12 @@ impl Engine {
             } else {
                 self.baseline.track(period, p.pitch, self.strength)
             };
+            if let (Some(target), Some(e)) = (
+                p.upper_formants,
+                estimate.filter(|e| e.confidence >= 0.4 && refit),
+            ) {
+                self.tract.observe(e.formants, target);
+            }
             let delta = self.grains.correction(samples, track);
             let shifted = std::array::from_fn(|i| eligible[i] + delta[i]);
             self.synth
@@ -293,6 +302,9 @@ impl Engine {
                     emergency,
                 );
             }
+        }
+        if self.pitch && p.upper_formants.is_some() {
+            self.tract.apply(&mut output, self.strength, budget);
         }
         output.map(|x| {
             if !x.is_finite() {

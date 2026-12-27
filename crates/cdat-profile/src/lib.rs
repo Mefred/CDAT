@@ -1,4 +1,4 @@
-//! Canonical CDVP 1.0 through 1.3 subsets. See docs/profile-format.md.
+//! Canonical CDVP 1.0 through 1.4 subsets. See docs/profile-format.md.
 use cdat_core::{MAX_VERTICES, RATE};
 use sha2::{Digest, Sha256};
 
@@ -15,6 +15,7 @@ pub struct Profile {
     pub frames: u32,
     pub pitch: [f32; 3],
     pub rms: f32,
+    pub upper_formants: Option<[f32; 2]>,
     pub spectrum: Option<cdat_core::Spectrum>,
     pub high_fraction: Option<f32>,
     pub vertices: Vec<Vertex>,
@@ -59,6 +60,7 @@ fn layout(n: usize, regions: usize, minor: u8) -> [(usize, usize); 12] {
         (
             1,
             match minor {
+                4 => 28 + 4 * cdat_core::VOICE_BANDS,
                 3 => 20 + 4 * cdat_core::VOICE_BANDS,
                 2 => 20,
                 _ => 16,
@@ -78,7 +80,9 @@ fn layout(n: usize, regions: usize, minor: u8) -> [(usize, usize); 12] {
 }
 impl Profile {
     pub fn minor(&self) -> u8 {
-        if self.spectrum.is_some() {
+        if self.upper_formants.is_some() {
+            4
+        } else if self.spectrum.is_some() {
             3
         } else if self.high_fraction.is_some() {
             2
@@ -108,6 +112,16 @@ impl Profile {
                 || (power.iter().sum::<f32>() - 1.).abs() > 1e-5
             {
                 return Err("invalid voiced spectrum");
+            }
+        }
+        if let Some([f2, f3]) = self.upper_formants {
+            if self.spectrum.is_none()
+                || self.frames < 1000
+                || !(500.0..=3500.).contains(&f2)
+                || !(1300.0..=5000.).contains(&f3)
+                || f2 + 100. > f3
+            {
+                return Err("invalid upper formant medians");
             }
         }
         if self.noise.len() > 4 {
@@ -184,6 +198,9 @@ impl Profile {
                     if let Some(power) = self.spectrum {
                         data.extend(floats(&power));
                     }
+                    if let Some(formants) = self.upper_formants {
+                        data.extend(floats(&formants));
+                    }
                 }
                 b"CHRT" => {
                     data.extend([1, 0, 0, 0, 3, 0, 0, 0]);
@@ -237,7 +254,7 @@ impl Profile {
     pub fn decode(data: &[u8]) -> Result<Self> {
         if !(832..=LIMIT).contains(&data.len())
             || &data[..6] != b"CDVP\x01\0"
-            || data[6] > 3
+            || data[6] > 4
             || data[7] != 0
         {
             return Err("invalid CDVP size or version");
@@ -265,7 +282,8 @@ impl Profile {
             recordings: word(sections[0], 16),
             frames: word(sections[0], 20),
             pitch: array(sections[1]),
-            spectrum: (data[6] == 3).then(|| array(&sections[1][20..])),
+            upper_formants: (data[6] == 4).then(|| array(&sections[1][56..])),
+            spectrum: (data[6] >= 3).then(|| array(&sections[1][20..])),
             high_fraction: (data[6] >= 2).then(|| f32::from_bits(word(sections[1], 16))),
             rms: f32::from_bits(word(sections[1], 12)),
             noise: sections[8]
@@ -304,6 +322,7 @@ mod tests {
                 frames: 30,
                 pitch: [100., 120., 150.],
                 rms: 0.2,
+                upper_formants: None,
                 spectrum: None,
                 high_fraction: None,
                 noise: vec![],

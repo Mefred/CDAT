@@ -125,7 +125,16 @@ impl Compiler {
         let energy = self.spectrum.iter().sum::<f64>();
         let spectrum =
             (n >= 500 && energy > 0.).then(|| self.spectrum.map(|v| (v / energy) as f32));
+        let upper_formants = (n >= 1000 && spectrum.is_some()).then(|| {
+            [1, 2].map(|i| {
+                let (_, (_, _, vertex), _) = self.frames.select_nth_unstable_by(n / 2, |a, b| {
+                    a.2.formants[i].total_cmp(&b.2.formants[i])
+                });
+                vertex.formants[i]
+            })
+        });
         let p = Profile {
+            upper_formants,
             spectrum,
             high_fraction,
             id: self.hash.finalize()[..16].try_into().unwrap(),
@@ -160,4 +169,13 @@ fn sustained_coverage_enables_repeatable_balance() {
     assert!(spectrum[2] + spectrum[4] + spectrum[6] > 0.7);
     assert!((0.3..0.6).contains(&p.high_fraction.unwrap()));
     assert_eq!(p.encode().unwrap(), compile().encode().unwrap());
+    let mut long = Compiler::default();
+    long.add(&tone).unwrap();
+    long.add(&tone).unwrap();
+    let extended = long.finish().unwrap();
+    assert_eq!(extended.minor(), 4);
+    assert_eq!(
+        extended.upper_formants,
+        Some([p.vertices[0].formants[1], p.vertices[0].formants[2]])
+    );
 }
