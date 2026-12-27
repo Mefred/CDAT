@@ -167,6 +167,7 @@ pub struct Engine {
     profile: Option<Profile>,
     strength: f32,
     pitch: bool,
+    headroom: f32,
     pub limited: u64,
     pub max_reduction: f32,
     pub voiced: u64,
@@ -193,6 +194,7 @@ impl Engine {
     /// A discontinuity invalidates phase and overlap, but not the speaker baseline.
     pub fn discontinuity(&mut self) {
         self.bank.reset();
+        self.headroom = 0.;
         self.noise = noise::Shaper::default();
         self.separator.reset();
         self.history.0.fill(0.);
@@ -311,6 +313,24 @@ impl Engine {
         }
         if self.pitch && p.upper_formants.is_some() {
             self.tract.apply(&mut output, self.strength, budget);
+        }
+        if self.pitch && p.spectrum.is_some() {
+            let peak = samples[WINDOW..].iter().fold(0_f32, |p, x| p.max(x.abs()));
+            let reserve = if budget == Budget::FadeToDry {
+                0.
+            } else {
+                (peak - 0.78).max(0.) * self.strength
+            };
+            let release = if budget == Budget::FadeToDry {
+                0.06
+            } else {
+                0.004
+            };
+            let step = (reserve - self.headroom).clamp(-release, 0.055);
+            for (i, x) in output.iter_mut().enumerate() {
+                *x *= 1. - (self.headroom + step * (i + 1) as f32 / HOP as f32);
+            }
+            self.headroom += step;
         }
         output.map(|x| {
             if !x.is_finite() {
@@ -436,4 +456,40 @@ fn weak_pitch_can_bridge_but_never_start_or_train_a_track() {
     }
     assert!(tracker.track(None, target, 1.).is_none());
     assert_eq!(tracker.frames, 2);
+}
+
+#[test]
+fn loud_input_reserves_headroom_and_emergency_releases_it() {
+    let mut engine = Engine::new(
+        Profile {
+            id: [0; 16],
+            recordings: 1,
+            frames: 500,
+            pitch: [100., 150., 220.],
+            rms: 0.1,
+            high_fraction: Some(0.2),
+            spectrum: Some([1. / 9.; 9]),
+            upper_formants: None,
+            noise: vec![],
+            vertices: vec![cdat_profile::Vertex {
+                formants: [500., 1500., 2500.],
+                confidence: 1.,
+                harmonics: [0.125; 8],
+            }],
+        },
+        1.,
+        true,
+    )
+    .unwrap();
+    for _ in 0..4 {
+        engine.process(&[1.; HOP]);
+    }
+    assert!((engine.headroom - 0.22).abs() < 1e-6);
+    for _ in 0..4 {
+        engine.process_with_budget(&[1.; HOP], Budget::FadeToDry);
+    }
+    assert_eq!(engine.headroom, 0.);
+    engine.process(&[1.; HOP]);
+    engine.discontinuity();
+    assert_eq!(engine.headroom, 0.);
 }

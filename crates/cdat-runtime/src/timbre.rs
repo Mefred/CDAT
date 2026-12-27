@@ -77,13 +77,17 @@ impl Timbre {
         }
         self.updates = self.updates.saturating_add(1);
         let weight = energy.sqrt().recip();
-        for (p, x) in self.power.iter_mut().zip(bands) {
+        // Bound the influence of short frication bursts on voiced bands.
+        for ((p, x), t) in self.power.iter_mut().zip(bands).zip(target) {
+            let x = x.min(energy * (t * 15. + 0.001));
             *p = 0.99 * *p + x * weight;
         }
         let total = self.power.iter().sum::<f32>();
         for ((gain, p), t) in self.goal.iter_mut().zip(self.power).zip(target) {
             let ratio = (t + 0.0002) / (p / total + 0.0002);
-            *gain = (ratio.powf(0.54).clamp(0.27, 1.95) - 1.) * (self.updates as f32 / 45.).min(1.);
+            let exponent = if ratio > 1. { 0.54 } else { 0.72 };
+            let correction = ratio.powf(exponent).clamp(0.18, 1.95) - 1.;
+            *gain = correction * (self.updates as f32 / 45.).min(1.);
         }
     }
 
@@ -164,4 +168,20 @@ fn adjusts_tonal_balance_and_releases_without_learning_from_overload() {
     }
     assert_eq!(power, eq.power);
     assert_eq!(output, tone);
+}
+
+#[test]
+fn isolated_burst_has_bounded_influence_on_weak_band() {
+    let mut eq = Timbre::default();
+    let mut target = [0.; VOICE_BANDS];
+    target[0] = 0.999;
+    target[8] = 0.001;
+    for _ in 0..100 {
+        eq.learn(target, target);
+    }
+    assert!(eq.goal[8].abs() < 1e-4);
+    let mut burst = [0.; VOICE_BANDS];
+    burst[8] = 1.;
+    eq.learn(burst, target);
+    assert!((-0.2..0.).contains(&eq.goal[8]));
 }
