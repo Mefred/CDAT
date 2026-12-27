@@ -1,4 +1,4 @@
-# CDVP 1.0 and 1.1
+# CDVP 1.0 through 1.2
 
 ## CDVP 1.0 oral layout
 
@@ -37,3 +37,9 @@ Profiles without reliable turbulence coverage retain the exact v1.0 layout. Vers
 - META retains the accepted oral frame count. NOIS counts refer to separate overlapping 20 ms observations at 10 ms steps. The input identifier retains its v1.0 meaning.
 
 The reader rejects unknown versions, noncanonical section counts, unnormalized powers and unordered regions even if the checksum is valid. Readers restricted to v1.0 must reject the new minor version. No waveform data is stored.
+
+## CDVP 1.2 voiced balance
+
+Minor 2 extends BASE to one 20-byte record. The appended f32 at byte 16 is a finite voiced high-pass power fraction in [0,1]. META must report at least 500 accepted oral frames. The same directory, schema numbers, alignment, canonical checks and checksum apply. With zero noise regions use the 1.0 CHRT and NOIS layout. With one to four regions use the 1.1 layout. Earlier readers reject the new minor. Recompile the original recording to obtain the descriptor.
+
+Each accepted 40 ms window starts two cascaded 600 Hz high-pass sections at zero. In each section compute d = input − state, then add 2gd to state and emit (1−g)d, with g = tan(π/80)/(1+tan(π/80)). Divide output energy by input energy over the final 20 ms, flooring the denominator at 1e-12 and capping the fraction at one. Sort the f64 fractions and store element floor(N/2) as f32. The threshold corresponds to about five seconds of overlapping voiced evidence. It does not establish phonetic diversity.

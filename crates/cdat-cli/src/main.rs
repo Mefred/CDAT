@@ -12,13 +12,13 @@ fn load(path: &str) -> Result<Profile> {
         .read_to_end(&mut bytes)?;
     Ok(Profile::decode(&bytes)?)
 }
-fn minor(p: &Profile) -> u8 {
-    u8::from(!p.noise.is_empty())
-}
 fn report(p: &Profile) {
-    println!("CDVP 1.{}  {:02x?}", minor(p), p.id);
+    println!("CDVP 1.{}  {:02x?}", p.minor(), p.id);
     println!("{} recordings, {} oral frames", p.recordings, p.frames);
     println!("pitch p10/50/90 {:?} Hz, RMS {:.4}", p.pitch, p.rms);
+    if let Some(x) = p.high_fraction {
+        println!("voiced high-pass power fraction {x:.4}");
+    }
     if p.noise.is_empty() {
         println!("missing: fricative, nasal, whisper, transient, irregular");
     } else {
@@ -132,7 +132,7 @@ fn main() -> Result<()> {
 
         "validate" => {
             let p = load(arg(1)?)?;
-            println!("valid CDVP 1.{}", minor(&p))
+            println!("valid CDVP 1.{}", p.minor())
         }
         "inspect" => report(&load(arg(1)?)?),
         "compile" => {

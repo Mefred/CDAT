@@ -75,3 +75,33 @@ fn noise_extension_requires_valid_measured_regions() {
     p.noise.reverse();
     assert!(p.encode().is_err());
 }
+
+#[test]
+fn voiced_extension_checks_support_and_fraction() {
+    let mut p = Profile::decode(REFERENCE).unwrap();
+    p.high_fraction = Some(0.25);
+    p.frames = 499;
+    assert!(p.encode().is_err());
+    p.frames = 500;
+    for noise in [false, true] {
+        if noise {
+            p.noise.push(cdat_profile::NoiseRegion {
+                observations: 20,
+                power: [0.125; 8],
+            });
+        }
+        let data = p.encode().unwrap();
+        assert_eq!(data[6], 2);
+        assert_eq!(Profile::decode(&data).unwrap(), p);
+        let pos = u64::from_le_bytes(data[136..144].try_into().unwrap()) as usize + 16;
+        for invalid in [f32::NAN, -0.01, 1.01] {
+            let mut bad = data.clone();
+            bad[pos..pos + 4].copy_from_slice(&invalid.to_le_bytes());
+            let end = bad.len() - 32;
+            bad[end..].fill(0);
+            let hash = Sha256::digest(&bad);
+            bad[end..].copy_from_slice(&hash);
+            assert!(Profile::decode(&bad).is_err());
+        }
+    }
+}

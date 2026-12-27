@@ -9,7 +9,8 @@ fn processing_does_not_allocate() {
         Profile {
             id: [0; 16],
             recordings: 1,
-            frames: 1,
+            frames: 500,
+            high_fraction: Some(0.2),
             pitch: [100., 150., 220.],
             rms: 0.1,
             noise: vec![cdat_profile::NoiseRegion {

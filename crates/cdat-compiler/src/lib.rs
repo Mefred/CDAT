@@ -9,6 +9,7 @@ pub struct Compiler {
     hash: Sha256,
     noise: noise::NoiseCorpus,
     recordings: u32,
+    fractions: Vec<f64>,
     frames: Vec<(f64, f64, Vertex)>,
 }
 impl Compiler {
@@ -30,6 +31,18 @@ impl Compiler {
             if e.confidence < 0.4 {
                 continue;
             }
+            // Prime the crossover on the first half of the history.
+            let mut split = cdat_core::VoicedSplit::default();
+            let mut total = 0.;
+            let mut high = 0.;
+            for (j, &sample) in chunk.iter().enumerate() {
+                let y = split.high(sample);
+                if j >= HISTORY / 2 {
+                    high += y * y;
+                    total += sample * sample;
+                }
+            }
+            self.fractions.push((high / total.max(1e-12)).min(1.));
             let sum = e.amplitude.iter().sum::<f64>();
             self.frames.push((
                 e.pitch,
@@ -78,7 +91,12 @@ impl Compiler {
             }
         }
         vertices.sort_by(|a, b| a.formants[0].total_cmp(&b.formants[0]));
+        let high_fraction = (n >= 500).then(|| {
+            self.fractions.sort_by(f64::total_cmp);
+            self.fractions[n / 2] as f32
+        });
         let p = Profile {
+            high_fraction,
             id: self.hash.finalize()[..16].try_into().unwrap(),
             recordings: self.recordings,
             frames: n.try_into().map_err(|_| "too many frames")?,
@@ -90,4 +108,22 @@ impl Compiler {
         p.validate()?;
         Ok(p)
     }
+}
+
+#[test]
+fn sustained_coverage_enables_repeatable_balance() {
+    let tone: Vec<_> = (0..(HISTORY + 499 * 4 * HOP))
+        .map(|i| {
+            let phase = std::f64::consts::TAU * i as f64 / 384.;
+            0.1 * (phase.sin() + (4. * phase).sin() + (12. * phase).sin() + (20. * phase).sin())
+        })
+        .collect();
+    let compile = || {
+        let mut compiler = Compiler::default();
+        assert_eq!(compiler.add(&tone).unwrap(), 500);
+        compiler.finish().unwrap()
+    };
+    let p = compile();
+    assert!((0.3..0.6).contains(&p.high_fraction.unwrap()));
+    assert_eq!(p.encode().unwrap(), compile().encode().unwrap());
 }

@@ -1,3 +1,4 @@
+mod envelope;
 mod noise;
 use cdat_analysis::{observe, Period, HISTORY};
 use cdat_core::*;
@@ -146,6 +147,7 @@ pub struct Engine {
     solver: Solver,
     synth: Synth,
     grains: Grains,
+    envelope: envelope::Envelope,
     baseline: Baseline,
     profile: Option<Profile>,
     strength: f32,
@@ -182,6 +184,7 @@ impl Engine {
         self.solver = Solver::default();
         self.synth = Synth::default();
         self.grains = Grains::default();
+        self.envelope = envelope::Envelope::default();
         self.baseline.reset_track();
     }
     pub fn process(&mut self, input: &Block) -> Block {
@@ -250,8 +253,14 @@ impl Engine {
         };
         // The grain correction is relative to the aligned full-band input.
         // Keep the WOLA noise edit and apply color only to the shifted branch.
-        std::array::from_fn(|i| {
-            let x = base[i] + (wet[i] - eligible[i]);
+        let mut output = std::array::from_fn(|i| base[i] + (wet[i] - eligible[i]));
+        if let Some(target) = p.high_fraction.filter(|_| self.pitch) {
+            let evidence = period
+                .filter(|e| e.confidence >= 0.4)
+                .map_or(0., |e| e.confidence * self.strength);
+            self.envelope.apply(&mut output, target, evidence);
+        }
+        output.map(|x| {
             if !x.is_finite() {
                 return 0.;
             }
