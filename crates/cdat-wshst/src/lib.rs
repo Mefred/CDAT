@@ -30,7 +30,8 @@ impl Synth {
         };
         self.previous = Some((e, v, pitch));
         let dry = signal;
-        self.filter.apply(e.formants, v.formants, &mut signal, refit);
+        self.filter
+            .apply(e.formants, v.formants, &mut signal, refit);
         let end = self.weight + (desired - self.weight).clamp(-0.25, 0.25);
         let out = std::array::from_fn(|i| {
             let t = (i + 1) as f32 / HOP as f32;
@@ -43,7 +44,6 @@ impl Synth {
         }
         out
     }
-
 
     pub fn render(
         &mut self,
@@ -206,4 +206,35 @@ fn aligned_identity_and_release() {
         grains.correction(&buf, None);
     }
     assert_eq!(grains.correction(&buf, None), [0.; HOP]);
+}
+
+#[test]
+fn move_harmonics_in_both_directions() {
+    for (source, target) in [(80., 190.), (125., 160.), (240., 160.)] {
+        let mut grains = Grains::default();
+        let mut buf = [0.; HISTORY];
+        let mut output = Vec::new();
+        for n in 0..240 {
+            buf.copy_within(HOP.., 0);
+            for (i, x) in buf[HISTORY - HOP..].iter_mut().enumerate() {
+                let t = (n * HOP + i) as f32 / RATE as f32;
+                *x = (TAU * source * t).sin() + (TAU * source * 3. * t).sin();
+            }
+            let delta = grains.correction(&buf, Some((source, target, 1.)));
+            if n >= 40 {
+                output.extend((0..HOP).map(|i| buf[WINDOW + i] + delta[i]));
+            }
+        }
+        let level = |hz: f32| {
+            let (mut re, mut im) = (0., 0.);
+            for (i, &x) in output.iter().enumerate() {
+                let (s, c) = (TAU * hz * i as f32 / RATE as f32).sin_cos();
+                re += x * c;
+                im += x * s;
+            }
+            re.hypot(im) / output.len() as f32
+        };
+        assert!(level(target) > 0.01);
+        assert!(level(target) > 5. * level(source));
+    }
 }
