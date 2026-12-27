@@ -17,6 +17,7 @@ struct Baseline {
     frames: u32,
     previous: Option<(f32, f32, f32)>,
     missed: u8,
+    pending: Option<(f32, u8)>,
 }
 
 impl Default for Baseline {
@@ -27,6 +28,7 @@ impl Default for Baseline {
             frames: 0,
             previous: None,
             missed: 0,
+            pending: None,
         }
     }
 }
@@ -67,6 +69,36 @@ impl Baseline {
         (x + shift).exp().clamp(60., 500.)
     }
 
+    fn reset_track(&mut self) {
+        self.previous = None;
+        self.pending = None;
+        self.missed = 0;
+    }
+
+    // A sudden octave error would alter both the period used for grain
+    // placement and the oral estimate used for color. Gate them together.
+    fn suspect_jump(&mut self, period: Option<Period<f32>>) -> bool {
+        let hz = period.filter(|p| p.confidence >= 0.4).map(|p| p.hz);
+        let (Some((last, _, _)), Some(hz)) = (self.previous, hz) else {
+            self.pending = None;
+            return false;
+        };
+        if (0.625..=1.6).contains(&(hz / last)) {
+            self.pending = None;
+            return false;
+        }
+        let count = match self.pending {
+            Some((prior, n)) if (0.9..=1.1).contains(&(hz / prior)) => n + 1,
+            _ => 1,
+        };
+        if count >= 4 {
+            self.pending = None;
+            return false;
+        }
+        self.pending = Some((hz, count));
+        true
+    }
+
     fn track(
         &mut self,
         period: Option<Period<f32>>,
@@ -82,7 +114,14 @@ impl Baseline {
             return Some((a, b, w * (1. - 0.15 * self.missed as f32)));
         };
         let mapped = self.map(p.hz, target, p.confidence);
-        let hz = p.hz * (mapped / p.hz).powf(strength);
+        // Limit changes to the transposition ratio, leaving the speaker's
+        // own pitch movement intact when the histogram median changes bins.
+        let mut shift = (mapped / p.hz).ln() * strength;
+        if let Some((source, output, _)) = self.previous {
+            let prior = (output / source).ln();
+            shift = shift.clamp(prior - 0.006, prior + 0.006);
+        }
+        let hz = p.hz * shift.exp();
         let gain = (p.confidence * 1.8).min(1.) * (strength * 8.).min(1.);
         self.missed = 0;
         self.previous = Some((p.hz, hz.clamp(60., 500.), gain));
@@ -143,7 +182,7 @@ impl Engine {
         self.solver = Solver::default();
         self.synth = Synth::default();
         self.grains = Grains::default();
-        self.baseline.previous = None;
+        self.baseline.reset_track();
     }
     pub fn process(&mut self, input: &Block) -> Block {
         self.process_with_budget(input, Budget::Full)
@@ -169,6 +208,10 @@ impl Engine {
             }
             if start >= 0 {
                 (period, estimate) = observe(samples, start);
+                if self.pitch && self.baseline.suspect_jump(period) {
+                    period = None;
+                    estimate = None;
+                }
             }
             let pitch = period.map(|e| (e.hz, e.confidence));
             let masks = self.separator.analyze(bins, pitch);
@@ -191,7 +234,7 @@ impl Engine {
         let refit = budget == Budget::Full;
         let wet = if self.pitch {
             let track = if budget == Budget::FadeToDry {
-                self.baseline.previous = None;
+                self.baseline.reset_track();
                 None
             } else {
                 self.baseline.track(period, p.pitch, self.strength)
@@ -253,4 +296,52 @@ fn short_gaps_release_and_do_not_train() {
     }
     assert!(baseline.track(None, target, 1.).is_none());
     assert_eq!(baseline.frames, 200);
+}
+
+#[test]
+fn octave_outliers_do_not_train_or_recolor() {
+    for jump in [80., 320.] {
+        let mut baseline = Baseline::default();
+        let mut step = |hz| {
+            let p = Some(Period {
+                hz,
+                confidence: 1.,
+                start: 0,
+            });
+            let accepted = if baseline.suspect_jump(p) { None } else { p };
+            baseline.track(accepted, [130., 180., 230.], 1.).unwrap()
+        };
+        let initial = step(160.);
+        for _ in 0..3 {
+            let held = step(jump);
+            assert_eq!((held.0, held.1), (initial.0, initial.1));
+        }
+        assert_eq!(step(160.).0, 160.);
+        for _ in 0..3 {
+            assert_eq!(step(jump).0, 160.);
+        }
+        assert_eq!(step(jump).0, jump);
+        assert_eq!(baseline.frames, 3);
+    }
+}
+
+#[test]
+fn median_change_preserves_inflection_and_slews_the_shift() {
+    let mut baseline = Baseline::default();
+    let mut step = |hz| {
+        let p = Period {
+            hz,
+            confidence: 1.,
+            start: 0,
+        };
+        let target = [130., 180., 230.];
+        baseline.track(Some(p), target, 1.).unwrap().1
+    };
+    let first = step(120.);
+    let raised = step(150.);
+    assert!((raised / first - 1.25).abs() < 0.01);
+    for _ in 0..50 {
+        step(150.);
+    }
+    assert!((step(150.) - 180.).abs() < 0.1);
 }
