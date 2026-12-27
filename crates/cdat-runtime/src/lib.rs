@@ -110,6 +110,13 @@ impl Baseline {
     ) -> Option<(f32, f32, f32)> {
         let Some(p) = period.filter(|p| p.confidence >= 0.4) else {
             self.missed = self.missed.saturating_add(1);
+            // Compare to the last reliable period, never to another bridge.
+            // This bounds drift and keeps weak frames out of the histogram.
+            if let (Some((a, b, w)), Some(p)) = (self.previous, period) {
+                if self.missed <= 6 && p.confidence >= 0.15 && (0.92..=1.08).contains(&(p.hz / a)) {
+                    return Some((p.hz, (p.hz * b / a).clamp(60., 500.), w * 0.9));
+                }
+            }
             if self.missed > 3 {
                 self.previous = None;
             }
@@ -125,7 +132,9 @@ impl Baseline {
             shift = shift.clamp(prior - 0.006, prior + 0.006);
         }
         let hz = p.hz * shift.exp();
-        let gain = (p.confidence * 1.8).min(1.) * (strength * 8.).min(1.);
+        // Mixing dry and shifted periodic signals produces two fundamentals.
+        // Once accepted, use the full correction with the existing grain ramp.
+        let gain = (strength * 8.).min(1.);
         self.missed = 0;
         self.previous = Some((p.hz, hz.clamp(60., 500.), gain));
         self.previous
@@ -378,4 +387,35 @@ fn median_change_preserves_inflection_and_slews_the_shift() {
         step(150.);
     }
     assert!((step(150.) - 180.).abs() < 0.1);
+}
+
+#[test]
+fn weak_pitch_can_bridge_but_never_start_or_train_a_track() {
+    let mut tracker = Baseline::default();
+    let p = |hz, confidence| {
+        Some(Period {
+            hz,
+            confidence,
+            start: 0,
+        })
+    };
+    let target = [150., 180., 220.];
+    assert!(tracker.track(p(100., 0.25), target, 1.).is_none());
+    let strong = tracker.track(p(100., 0.42), target, 1.).unwrap();
+    assert_eq!(strong.2, 1.);
+    for _ in 0..6 {
+        let bridged = tracker.track(p(105., 0.25), target, 1.).unwrap();
+        assert_eq!(bridged.0, 105.);
+        assert!((bridged.1 - 189.).abs() < 0.01);
+        assert_eq!(bridged.2, 0.9);
+        assert_eq!(tracker.previous, Some(strong));
+    }
+    assert!(tracker.track(p(105., 0.25), target, 1.).is_none());
+    assert_eq!(tracker.frames, 1);
+    tracker.track(p(100., 1.), target, 1.);
+    for weak in [p(200., 0.25), p(100., 0.1), p(110., 0.25)] {
+        assert_eq!(tracker.track(weak, target, 1.).unwrap().0, 100.);
+    }
+    assert!(tracker.track(None, target, 1.).is_none());
+    assert_eq!(tracker.frames, 2);
 }
