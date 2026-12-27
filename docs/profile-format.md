@@ -21,3 +21,7 @@ Each 64-byte entry stores ASCII tag at 0, u32 flags 0 at 4, u64 absolute offset,
 |HASH|1 × 32|SHA-256 of entire file with these 32 bytes zeroed|
 
 Pitch must be ordered in 60–500 Hz, RMS in 1e-5–1, recordings positive and frames at least n. F1–3 ranges are 150–1200, 500–3500 and 1300–5000 Hz with gaps ≥100 Hz. No raw filters or stored interpolation weights are accepted. The decoder validates values then compares the entire canonical encoding including fixed safety limits. Cost is linear in file size. The digest detects corruption and provides no authentication or proof of consent. No calibration, pulse phase, scattering certificates or non-oral observations are implied.
+
+## Reference vector
+
+Run `python fixtures/reference.py` from the repository root to regenerate the synthetic [two-vertex fixture](../fixtures/reference.cdvp) with Python's struct and hashlib. The Rust compatibility test decodes and re-encodes it byte for byte. The compiler identifier is the first 16 bytes of SHA-256 over sorted recording inputs, each represented by a little-endian u64 mono sample count and that many little-endian f64 samples after resampling. Files with no accepted frames still contribute to this fingerprint if successfully decoded.
