@@ -32,3 +32,9 @@ For each runtime region q, compare observed fractions p using affinity A = Σ√
 For pitch-enabled conversion, measure the same [high-pass power fraction](profile-format.md) on the final mixed waveform before limiting or balance adjustment. Run the crossover continuously, keeping eight hops of energy. Train only with pitch confidence at least 0.4 and total energy above 1e-5. Initialize from the first such window and integrate 2.5% of each difference clipped to ±0.04. This bounded update approximates a typical value and avoids following each vowel.
 
 For target T and running estimate S, clamp √((T+0.025)/(S+0.025))−1 to [−0.5,0.35]. Multiply by strength and accepted pitch confidence, otherwise use zero. Limit movement to 0.125 per hop and interpolate per sample. Add this amount of a single 600 Hz high-pass section to the signal. The estimator sees no feedback from its own adjustment. State resets on discontinuity. Cost is fixed per sample with no new lookahead. The descriptor includes microphone coloration and phonetic content. A single shelf cannot move individual formants or distinguish aspiration from recording noise.
+
+### Low-frequency residue on large upward shifts
+
+For pitch-enabled 1.2 profiles, follow the applied output/input pitch ratio. A second-order Butterworth high-pass at min(160 Hz, 0.72 × target P10) runs in parallel after the shelf. Blend from dry at ratios up to 1.7 to fully filtered at 2.1 and above. Smooth by at most 0.025 per hop with sample interpolation. Hold the goal through gaps shorter than 400 ms so briefly missed voicing still receives attenuation. Longer gaps release the blend. Emergency fade releases by 0.25 per hop. Discontinuities clear the filter.
+
+This can attenuate genuine low notes, plosives and room noise during gaps. The parallel blend can introduce phase cancellation. Check the lower register, upper pitch quantiles and voiced decisions alongside residue measurements. No extra future samples are needed.

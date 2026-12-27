@@ -1,5 +1,6 @@
 mod envelope;
 mod noise;
+mod subpitch;
 use cdat_analysis::{observe, Period, HISTORY};
 use cdat_core::*;
 use cdat_dsp::{
@@ -148,6 +149,7 @@ pub struct Engine {
     synth: Synth,
     grains: Grains,
     envelope: envelope::Envelope,
+    subpitch: subpitch::Subpitch,
     baseline: Baseline,
     profile: Option<Profile>,
     strength: f32,
@@ -185,6 +187,7 @@ impl Engine {
         self.synth = Synth::default();
         self.grains = Grains::default();
         self.envelope = envelope::Envelope::default();
+        self.subpitch = subpitch::Subpitch::default();
         self.baseline.reset_track();
     }
     pub fn process(&mut self, input: &Block) -> Block {
@@ -259,6 +262,12 @@ impl Engine {
                 .filter(|e| e.confidence >= 0.4)
                 .map_or(0., |e| e.confidence * self.strength);
             self.envelope.apply(&mut output, target, evidence);
+            self.subpitch.apply(
+                &mut output,
+                p.pitch[0],
+                self.baseline.previous.map(|(a, b, _)| b / a),
+                budget == Budget::FadeToDry,
+            );
         }
         output.map(|x| {
             if !x.is_finite() {
