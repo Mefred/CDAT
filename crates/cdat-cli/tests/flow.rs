@@ -45,5 +45,41 @@ fn flow() {
         std::fs::read(dir.join("a.cdvp")).unwrap(),
         std::fs::read(dir.join("b.cdvp")).unwrap()
     );
+    run(&["test-identity", "--input", "source.wav"]);
+    for out in ["one.wav", "two.wav"] {
+        run(&[
+            "convert",
+            "source.wav",
+            "--profile",
+            "a.cdvp",
+            "--output",
+            out,
+        ]);
+    }
+    assert_eq!(
+        std::fs::read(dir.join("one.wav")).unwrap(),
+        std::fs::read(dir.join("two.wav")).unwrap()
+    );
+    let y: Vec<_> = hound::WavReader::open(dir.join("one.wav"))
+        .unwrap()
+        .samples::<f32>()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(y.len(), 48037);
+    assert!(y.iter().all(|s| s.abs() <= 0.98));
+    let power = |f: f32| {
+        let (mut re, mut im) = (0., 0.);
+        for (i, x) in y[24000..47000].iter().enumerate() {
+            let (s, c) = (std::f32::consts::TAU * f * i as f32 / 48000.).sin_cos();
+            re += x * c;
+            im += x * s;
+        }
+        re.hypot(im)
+    };
+    assert!(
+        power(480.) > power(375.) * 2.,
+        "target third harmonic must dominate source third"
+    );
+    run(&["benchmark", "--input", "source.wav", "--profile", "a.cdvp"]);
     std::fs::remove_dir_all(dir).unwrap();
 }

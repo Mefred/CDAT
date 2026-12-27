@@ -1,0 +1,55 @@
+use cdat_profile::{Profile, Vertex};
+use cdat_runtime::Engine;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+struct Counter;
+static CALLS: AtomicUsize = AtomicUsize::new(0);
+#[global_allocator]
+static ALLOC: Counter = Counter;
+// This integration binary runs a single test. Forward all operations unchanged.
+unsafe impl GlobalAlloc for Counter {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        CALLS.fetch_add(1, Relaxed);
+        unsafe { System.alloc(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        unsafe { System.dealloc(p, l) }
+    }
+}
+#[test]
+fn processing_does_not_allocate() {
+    let mut e = Engine::new(
+        Profile {
+            id: [0; 16],
+            recordings: 1,
+            frames: 1,
+            pitch: [100., 150., 220.],
+            rms: 0.1,
+            vertices: vec![Vertex {
+                formants: [500., 1500., 2500.],
+                confidence: 1.,
+                harmonics: [0.125; 8],
+            }],
+        },
+        1.,
+        true,
+    )
+    .unwrap();
+    let before = CALLS.load(Relaxed);
+    for n in 0..90 {
+        let x = std::array::from_fn(|i| {
+            let phase = std::f32::consts::TAU * (n * 120 + i) as f32 / 384.;
+            if n > 65 {
+                f32::NAN
+            } else {
+                [4., 12., 20., 1.]
+                    .iter()
+                    .map(|h| (h * phase).sin() * 0.1)
+                    .sum()
+            }
+        });
+        assert!(e.process(&x).iter().all(|s| s.is_finite()));
+    }
+    assert_eq!(before, CALLS.load(Relaxed));
+    assert!(e.voiced > 0);
+}

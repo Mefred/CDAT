@@ -22,12 +22,22 @@ name = "cdat-analysis"
 version = "0.1.0"
 
 [[package]]
+name = "cdat-bench"
+version = "0.1.0"
+dependencies = [
+ "cdat-core",
+ "cdat-runtime",
+]
+
+[[package]]
 name = "cdat-cli"
 version = "0.1.0"
 dependencies = [
+ "cdat-bench",
  "cdat-compiler",
  "cdat-core",
  "cdat-profile",
+ "cdat-runtime",
  "hound",
 ]
 
@@ -54,11 +64,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "cdat-manifold"
+version = "0.1.0"
+dependencies = [
+ "cdat-profile",
+]
+
+[[package]]
 name = "cdat-profile"
 version = "0.1.0"
 dependencies = [
  "cdat-core",
  "sha2",
+]
+
+[[package]]
+name = "cdat-runtime"
+version = "0.1.0"
+dependencies = [
+ "cdat-analysis",
+ "cdat-core",
+ "cdat-dsp",
+ "cdat-manifold",
+ "cdat-profile",
+ "cdat-wshst",
+]
+
+[[package]]
+name = "cdat-wshst"
+version = "0.1.0"
+dependencies = [
+ "cdat-analysis",
+ "cdat-core",
+ "cdat-profile",
 ]
 
 [[package]]

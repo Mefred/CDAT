@@ -13,3 +13,13 @@ cargo test --workspace
 ```
 
 The compiler accepts a WAV or a flat directory of WAV files, averages channels and resamples to 48 kHz. It reports rejected files and missing coverage. See the [binary specification](docs/profile-format.md). Synthetic tests exercise numerical properties. Speaker similarity and naturalness remain unverified.
+
+## Offline conversion
+
+```sh
+target/release/cdat convert source.wav --profile target.cdvp --output converted.wav
+target/release/cdat test-identity --input source.wav
+target/release/cdat benchmark --input source.wav --profile target.cdvp
+```
+
+Use `--strength 0.6` to reduce transport, `--no-pitch` to retain estimated source F0 or `--bypass` for delayed identity. Output is mono float WAV at 48 kHz with startup delay trimmed and tail flushed. Use distinct input and output paths.

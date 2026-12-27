@@ -65,7 +65,63 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map(String::as_str).ok_or("missing argument");
     let flag = |key: &str| arg(args.iter().position(|v| v == key).ok_or("missing option")? + 1);
+    let make_engine = || -> Result<cdat_runtime::Engine> {
+        let strength = if args.iter().any(|a| a == "--strength") {
+            flag("--strength")?.parse()?
+        } else {
+            1.
+        };
+        Ok(cdat_runtime::Engine::new(
+            load(flag("--profile")?)?,
+            strength,
+            !args.iter().any(|a| a == "--no-pitch"),
+        )?)
+    };
     match arg(0)? {
+        "convert" | "benchmark" | "test-identity" => {
+            let cmd = arg(0)?;
+            let x = wav(Path::new(if cmd == "convert" {
+                arg(1)?
+            } else {
+                flag("--input")?
+            }))?;
+            let mut engine = if cmd == "test-identity" || args.iter().any(|x| x == "--bypass") {
+                cdat_runtime::Engine::default()
+            } else {
+                make_engine()?
+            };
+            let y = cdat_bench::process(&mut engine, &x, cmd == "benchmark");
+            eprintln!(
+                "voiced hops {}, limited samples {}, peak reduction {:.3}",
+                engine.voiced, engine.limited, engine.max_reduction
+            );
+            if cmd == "test-identity" {
+                let error = x
+                    .iter()
+                    .zip(y)
+                    .map(|(a, b)| (*a as f32 - b).abs())
+                    .fold(0., f32::max);
+                println!("maximum absolute error {error}");
+                if error > 2e-6 {
+                    return Err("identity tolerance exceeded".into());
+                }
+            } else if cmd == "convert" {
+                let mut w = hound::WavWriter::create(
+                    flag("--output")?,
+                    hound::WavSpec {
+                        channels: 1,
+                        sample_rate: RATE as u32,
+                        bits_per_sample: 32,
+                        sample_format: hound::SampleFormat::Float,
+                    },
+                )?;
+                for s in y {
+                    w.write_sample(s)?
+                }
+                w.finalize()?;
+            }
+        }
+
         "validate" => {
             load(arg(1)?)?;
             println!("valid CDVP 1.0")
@@ -97,7 +153,11 @@ fn main() -> Result<()> {
             report(&p);
             fs::write(flag("--output")?, p.encode()?)?;
         }
-        _ => return Err("expected compile, inspect or validate".into()),
+        _ => {
+            return Err(
+                "expected compile, inspect, validate, convert, benchmark or test-identity".into(),
+            )
+        }
     }
     Ok(())
 }

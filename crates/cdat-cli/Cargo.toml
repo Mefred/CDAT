@@ -5,6 +5,8 @@ edition = "2021"
 license = "Apache-2.0"
 
 [dependencies]
+cdat-runtime = {path="../cdat-runtime"}
+cdat-bench = {path="../cdat-bench"}
 cdat-core = { path = "../cdat-core" }
 cdat-compiler = { path = "../cdat-compiler" }
 cdat-profile = { path = "../cdat-profile" }
