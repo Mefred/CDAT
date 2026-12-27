@@ -99,8 +99,8 @@ fn reconstruction() {
         };
     }
     let mut out = Vec::new();
-    for (i, x) in samples.chunks_exact(HOP).enumerate() {
-        out.extend(bank.process(x.try_into().unwrap(), |start, _, _| {
+    for (i, x) in samples.as_chunks::<HOP>().0.iter().enumerate() {
+        out.extend(bank.process(x, |start, _, _| {
             assert_eq!(start, (i * HOP) as i64 - DELAY as i64)
         }))
     }

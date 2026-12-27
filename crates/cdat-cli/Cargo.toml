@@ -5,6 +5,7 @@ edition = "2021"
 license = "Apache-2.0"
 
 [dependencies]
+cdat-audio = {path="../cdat-audio",optional=true}
 cdat-runtime = {path="../cdat-runtime"}
 cdat-bench = {path="../cdat-bench"}
 cdat-core = { path = "../cdat-core" }
@@ -15,3 +16,6 @@ hound = "3"
 [[bin]]
 name="cdat"
 path="src/main.rs"
+
+[features]
+live = ["dep:cdat-audio","cdat-audio/live"]

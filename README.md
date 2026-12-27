@@ -23,3 +23,17 @@ target/release/cdat benchmark --input source.wav --profile target.cdvp
 ```
 
 Use `--strength 0.6` to reduce transport, `--no-pitch` to retain estimated source F0 or `--bypass` for delayed identity. Output is mono float WAV at 48 kHz with startup delay trimmed and tail flushed. Use distinct input and output paths.
+
+## Live audio
+
+Build with a current stable Rust toolchain and the platform's audio development libraries (on Debian install pkg-config and libasound2-dev). Start with headphones at low volume to prevent acoustic feedback.
+
+```sh
+cargo build --release -p cdat-cli --features live
+target/release/cdat devices
+target/release/cdat live --profile target.cdvp
+```
+
+Select devices with `--input-device "name"` and `--output-device "name"`. Both must support 48 kHz float streams. Press Ctrl-C to end. Device latency and stability have yet to be measured.
+
+Read the [implementation status](docs/implementation-status.md) before evaluating this research prototype.

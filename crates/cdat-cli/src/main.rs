@@ -37,11 +37,16 @@ fn wav(path: &Path) -> Result<Vec<f64>> {
             let t = i as f64 * ratio;
             let mut sum = 0.;
             let mut norm = 0.;
-            for j in (t as usize).saturating_sub(23)..(t as usize + 25).min(mono.len()) {
+            for (j, sample) in mono
+                .iter()
+                .enumerate()
+                .take(t as usize + 25)
+                .skip((t as usize).saturating_sub(23))
+            {
                 let d = std::f64::consts::PI * (j as f64 - t);
                 let u = d * cutoff;
                 let w = (1. + (d / 24.).cos()) * if u.abs() < 1e-9 { 1. } else { u.sin() / u };
-                sum += mono[j] * w;
+                sum += sample * w;
                 norm += w;
             }
             (sum / norm).clamp(-1., 1.)
@@ -78,6 +83,30 @@ fn main() -> Result<()> {
         )?)
     };
     match arg(0)? {
+        #[cfg(feature = "live")]
+        "devices" => cdat_audio::devices()?,
+        #[cfg(feature = "live")]
+        "live" => {
+            let device = |key: &str| {
+                if args.iter().any(|v| v == key) {
+                    flag(key).map(Some)
+                } else {
+                    Ok(None)
+                }
+            };
+            let engine = if args.iter().any(|v| v == "--bypass") {
+                cdat_runtime::Engine::default()
+            } else {
+                make_engine()?
+            };
+            cdat_audio::live(
+                engine,
+                device("--input-device")?,
+                device("--output-device")?,
+            )?
+        }
+        #[cfg(not(feature = "live"))]
+        "devices" | "live" => return Err("rebuild with --features live".into()),
         "convert" | "benchmark" | "test-identity" => {
             let cmd = arg(0)?;
             let x = wav(Path::new(if cmd == "convert" {
