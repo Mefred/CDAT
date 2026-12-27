@@ -2,3 +2,5 @@
 *.wav
 *.cdvp
 *.m4a
+
+/audio/

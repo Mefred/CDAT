@@ -45,12 +45,13 @@ def check(directory, rate):
     raw = array(kind, values if kind == "f" else (int(x * scale) for x in values))
     (directory / "input.raw").write_bytes(raw.tobytes())
     config = directory / "alsa.conf"
-    config.write_text('</usr/share/alsa/alsa.conf>\npcm.!default { type cdatclock }\n')
+    config.write_text('pcm.!default { type cdatclock }\n')
     env = dict(os.environ, ALSA_CONFIG_PATH=str(config), ALSA_PLUGIN_DIR=str(directory))
     session = subprocess.run([CDAT, "live", "--profile", "voice.cdvp", "--seconds", "3"],
-                   cwd=directory, env=env, check=True, timeout=10,
+                   cwd=directory, env=env, check=False, timeout=10,
                              stderr=subprocess.PIPE, text=True)
     print(session.stderr)
+    session.check_returncode()
     assert int(re.findall(r"shaped=(\d+)", session.stderr)[-1]) > 50
     samples = [x / scale for x in array(kind, (directory / "output.raw").read_bytes())]
     assert len(samples) > rate * 2
