@@ -176,3 +176,33 @@ mod tests {
         assert!(stream(&x.map(|v| v as f32), 0).is_some());
     }
 }
+
+/// Normalized powers in eight contiguous 1.5 kHz bands and reliability.
+/// Input is unnormalized FFT bin power from a 960-sample sqrt-Hann frame.
+macro_rules! turbulence {
+    ($name:ident,$t:ty) => {
+        pub fn $name(power: &[$t; 256]) -> Option<([$t; 8], $t)> {
+            let mut bands = [0.; 8];
+            let mut diffuse = 0.;
+            for (i, group) in power.as_chunks::<32>().0.iter().enumerate() {
+                let energy = group.iter().sum::<$t>();
+                bands[i] = energy;
+                if i >= 2 {
+                    let geometric =
+                        (group.iter().map(|v| (v + 1e-12).ln()).sum::<$t>() / 32.).exp();
+                    diffuse += geometric * 32.;
+                }
+            }
+            let total = bands.iter().sum::<$t>();
+            let high = bands[2..].iter().sum::<$t>();
+            if !total.is_finite() || total < 0.25 || high < 0.45 * total {
+                return None;
+            }
+            let confidence = ((diffuse / high - 0.18) / 0.32).clamp(0., 1.)
+                * ((high / total - 0.45) / 0.25).clamp(0., 1.);
+            (confidence > 0.).then(|| (bands.map(|x| x / total), confidence))
+        }
+    };
+}
+turbulence!(noise_offline, f64);
+turbulence!(noise_stream, f32);

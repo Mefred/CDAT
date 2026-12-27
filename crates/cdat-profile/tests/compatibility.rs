@@ -40,3 +40,38 @@ fn deterministic_mutation_fuzz() {
         }
     }
 }
+
+#[test]
+fn noise_extension_requires_valid_measured_regions() {
+    use cdat_profile::NoiseRegion;
+    let mut p = Profile::decode(REFERENCE).unwrap();
+    for i in 0..4 {
+        let mut power = [0.; 8];
+        power[i + 2] = 1.;
+        p.noise.push(NoiseRegion {
+            observations: 15,
+            power,
+        });
+        let b = p.encode().unwrap();
+        assert_eq!(b[6], 1);
+        assert_eq!(Profile::decode(&b).unwrap(), p);
+        let offset = u64::from_le_bytes(b[584..592].try_into().unwrap()) as usize;
+        for (pos, value) in [
+            (4, 1u32),
+            (600, u32::MAX),
+            (offset, 4),
+            (offset + 4, f32::NAN.to_bits()),
+            (offset + 4, 1f32.to_bits()),
+        ] {
+            let mut bad = b.clone();
+            bad[pos..pos + 4].copy_from_slice(&value.to_le_bytes());
+            let end = bad.len() - 32;
+            bad[end..].fill(0);
+            let hash = Sha256::digest(&bad);
+            bad[end..].copy_from_slice(&hash);
+            assert!(Profile::decode(&bad).is_err());
+        }
+    }
+    p.noise.reverse();
+    assert!(p.encode().is_err());
+}

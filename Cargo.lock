@@ -144,6 +144,7 @@ dependencies = [
  "cdat-analysis",
  "cdat-core",
  "cdat-profile",
+ "rustfft",
  "sha2",
 ]
 

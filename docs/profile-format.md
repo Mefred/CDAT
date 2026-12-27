@@ -25,3 +25,13 @@ Pitch must be ordered in 60–500 Hz, RMS in 1e-5–1, recordings positive and f
 ## Reference vector
 
 Run `python fixtures/reference.py` from the repository root to regenerate the synthetic [two-vertex fixture](../fixtures/reference.cdvp) with Python's struct and hashlib. The Rust compatibility test decodes and re-encodes it byte for byte. The compiler identifier is the first 16 bytes of SHA-256 over sorted recording inputs, each represented by a little-endian u64 mono sample count and that many little-endian f64 samples after resampling. Files with no accepted frames still contribute to this fingerprint if successfully decoded.
+
+## CDVP 1.1 extension for sustained turbulence
+
+Profiles without reliable turbulence coverage retain the exact v1.0 layout. Version 1.1 changes the u16 minor at byte 6 to 1. It requires both the oral data and the following extensions. Offsets and the total size follow the same alignment rules. Directory schema versions remain 1.
+
+- CHRT now contains two 8-byte records. The new record is u32 chart 3 and u32 dimension 8.
+- NOIS contains one to four 36-byte records. Each starts with u32 observation count (at least five) followed by eight f32 normalized power fractions spanning 0 to 12 kHz in ascending 1.5 kHz bands. Fractions are finite in [0,1] and sum to one within 1e-5. The last six bands together must contain at least 0.44999. Sort records by strictly increasing power-weighted centroid using band midpoints.
+- META retains the accepted oral frame count. NOIS counts refer to separate overlapping 20 ms observations at 10 ms steps. The input identifier retains its v1.0 meaning.
+
+The reader rejects unknown versions, noncanonical section counts, unnormalized powers and unordered regions even if the checksum is valid. Readers restricted to v1.0 must reject the new minor version. No waveform data is stored.

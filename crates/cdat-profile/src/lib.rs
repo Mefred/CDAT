@@ -1,4 +1,4 @@
-//! Canonical oral subset of CDVP 1.0. See docs/profile-format.md.
+//! Canonical CDVP 1.0 and 1.1 subsets. See docs/profile-format.md.
 use cdat_core::{MAX_VERTICES, RATE};
 use sha2::{Digest, Sha256};
 
@@ -16,6 +16,22 @@ pub struct Profile {
     pub pitch: [f32; 3],
     pub rms: f32,
     pub vertices: Vec<Vertex>,
+    pub noise: Vec<NoiseRegion>,
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NoiseRegion {
+    pub observations: u32,
+    pub power: [f32; 8],
+}
+impl NoiseRegion {
+    /// Power centroid in units of 1.5 kHz bands.
+    pub fn centroid(&self) -> f32 {
+        self.power
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (i as f32 + 0.5) * p)
+            .sum()
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Vertex {
@@ -35,17 +51,17 @@ fn array<const N: usize>(data: &[u8]) -> [f32; N] {
 fn align(n: usize) -> usize {
     n.next_multiple_of(64)
 }
-fn layout(n: usize) -> [(usize, usize); 12] {
+fn layout(n: usize, regions: usize) -> [(usize, usize); 12] {
     [
         (1, 24),
         (1, 16),
-        (1, 8),
+        (1 + usize::from(regions > 0), 8),
         (n, 4),
         (n.saturating_sub(1), 8),
         (n, 4),
         (n, 12),
         (n, 32),
-        (0, 4),
+        (regions, if regions == 0 { 4 } else { 36 }),
         (0, 4),
         (1, 8),
         (1, 32),
@@ -62,6 +78,22 @@ impl Profile {
             || !(0.00001..=1.).contains(&self.rms)
         {
             return Err("invalid coverage or baseline");
+        }
+        if self.noise.len() > 4 {
+            return Err("too many noise regions");
+        }
+        let mut previous = 0.;
+        for region in &self.noise {
+            let center = region.centroid();
+            if region.observations < 5
+                || !region.power.iter().all(|x| (0.0..=1.).contains(x))
+                || (region.power.iter().sum::<f32>() - 1.).abs() > 1e-5
+                || region.power[2..].iter().sum::<f32>() < 0.44999
+                || center <= previous
+            {
+                return Err("invalid noise envelope");
+            }
+            previous = center;
         }
         let mut last = 0.;
         for v in &self.vertices {
@@ -87,11 +119,12 @@ impl Profile {
         let n = self.vertices.len();
         let mut data = vec![0; 64 * 13];
         data[..8].copy_from_slice(b"CDVP\x01\0\0\0");
+        data[6] = u8::from(!self.noise.is_empty());
         for (i, v) in [(8, 64u32), (16, RATE as u32), (20, 12), (24, 64)] {
             data[i..i + 4].copy_from_slice(&v.to_le_bytes());
         }
         data[40..56].copy_from_slice(&self.id);
-        for (i, (count, stride)) in layout(n).into_iter().enumerate() {
+        for (i, (count, stride)) in layout(n, self.noise.len()).into_iter().enumerate() {
             let offset = align(data.len());
             data.resize(offset, 0);
             let d = (i + 1) * 64;
@@ -112,7 +145,18 @@ impl Profile {
                     data.extend(floats(&self.pitch));
                     data.extend(self.rms.to_le_bytes());
                 }
-                b"CHRT" => data.extend([1, 0, 0, 0, 3, 0, 0, 0]),
+                b"CHRT" => {
+                    data.extend([1, 0, 0, 0, 3, 0, 0, 0]);
+                    if !self.noise.is_empty() {
+                        data.extend([3, 0, 0, 0, 8, 0, 0, 0]);
+                    }
+                }
+                b"NOIS" => {
+                    for region in &self.noise {
+                        data.extend(region.observations.to_le_bytes());
+                        data.extend(floats(&region.power));
+                    }
+                }
                 b"VERT" => {
                     for v in &self.vertices {
                         data.extend(v.confidence.to_le_bytes())
@@ -151,7 +195,11 @@ impl Profile {
         Ok(data)
     }
     pub fn decode(data: &[u8]) -> Result<Self> {
-        if !(832..=LIMIT).contains(&data.len()) || &data[..8] != b"CDVP\x01\0\0\0" {
+        if !(832..=LIMIT).contains(&data.len())
+            || &data[..6] != b"CDVP\x01\0"
+            || data[6] > 1
+            || data[7] != 0
+        {
             return Err("invalid CDVP size or version");
         }
         // Never address memory through an untrusted offset. Derive every range from bounded n.
@@ -159,9 +207,13 @@ impl Profile {
         if !(1..=MAX_VERTICES).contains(&n) {
             return Err("invalid vertex count");
         }
+        let regions = word(data, 9 * 64 + 24) as usize;
+        if regions > 4 || (data[6] == 0) != (regions == 0) {
+            return Err("invalid noise region count");
+        }
         let mut pos = 832;
         let mut sections = [&data[..0]; 12];
-        for (i, (count, stride)) in layout(n).into_iter().enumerate() {
+        for (i, (count, stride)) in layout(n, regions).into_iter().enumerate() {
             pos = align(pos);
             sections[i] = data
                 .get(pos..pos + count * stride)
@@ -174,6 +226,15 @@ impl Profile {
             frames: word(sections[0], 20),
             pitch: array(sections[1]),
             rms: f32::from_bits(word(sections[1], 12)),
+            noise: sections[8]
+                .as_chunks::<36>()
+                .0
+                .iter()
+                .map(|v| NoiseRegion {
+                    observations: word(v, 0),
+                    power: array(&v[4..]),
+                })
+                .collect(),
             vertices: (0..n)
                 .map(|i| Vertex {
                     confidence: f32::from_bits(word(sections[3], 4 * i)),
@@ -201,6 +262,7 @@ mod tests {
                 frames: 30,
                 pitch: [100., 120., 150.],
                 rms: 0.2,
+                noise: vec![],
                 vertices: vec![
                     Vertex {
                         formants: [400., 1600., 2600.],

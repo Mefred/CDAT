@@ -1,3 +1,4 @@
+mod noise;
 use cdat_analysis::{offline, HISTORY};
 use cdat_core::{HOP, MAX_VERTICES};
 use cdat_profile::{Profile, Vertex};
@@ -6,6 +7,7 @@ use sha2::{Digest, Sha256};
 #[derive(Default)]
 pub struct Compiler {
     hash: Sha256,
+    noise: noise::NoiseCorpus,
     recordings: u32,
     frames: Vec<(f64, f64, Vertex)>,
 }
@@ -19,6 +21,7 @@ impl Compiler {
             self.hash.update(s.to_le_bytes())
         }
         self.recordings += 1;
+        self.noise.add(x);
         let before = self.frames.len();
         for (i, chunk) in x.windows(HISTORY).step_by(4 * HOP).enumerate() {
             let Some(e) = offline(chunk.try_into().unwrap(), (i * 4 * HOP) as i64 + 960) else {
@@ -81,6 +84,7 @@ impl Compiler {
             frames: n.try_into().map_err(|_| "too many frames")?,
             pitch,
             rms,
+            noise: self.noise.regions(),
             vertices,
         };
         p.validate()?;

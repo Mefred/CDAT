@@ -12,6 +12,7 @@ fn processing_does_not_allocate() {
             frames: 1,
             pitch: [100., 150., 220.],
             rms: 0.1,
+            noise: vec![],
             vertices: vec![Vertex {
                 formants: [500., 1500., 2500.],
                 confidence: 1.,

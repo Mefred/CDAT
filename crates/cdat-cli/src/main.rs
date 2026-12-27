@@ -60,8 +60,29 @@ fn load(path: &str) -> Result<Profile> {
         .read_to_end(&mut bytes)?;
     Ok(Profile::decode(&bytes)?)
 }
+fn minor(p: &Profile) -> u8 {
+    u8::from(!p.noise.is_empty())
+}
 fn report(p: &Profile) {
-    println!("CDVP 1.0  {:02x?}\n{} recordings, {} accepted frames\npitch p10/50/90 {:?} Hz, RMS {:.4}\noral voiced: {} vertices, harmonic replacement available\nmissing: nasal, fricative, whisper, transient, irregular",p.id,p.recordings,p.frames,p.pitch,p.rms,p.vertices.len());
+    println!("CDVP 1.{}  {:02x?}", minor(p), p.id);
+    println!("{} recordings, {} oral frames", p.recordings, p.frames);
+    println!("pitch p10/50/90 {:?} Hz, RMS {:.4}", p.pitch, p.rms);
+    if p.noise.is_empty() {
+        println!("missing: fricative, nasal, whisper, transient, irregular");
+    } else {
+        println!("missing: nasal, whisper, transient, irregular");
+        for r in &p.noise {
+            println!(
+                "fricative centroid {:.0} Hz, {} observations",
+                r.centroid() * 1500.,
+                r.observations
+            );
+        }
+    }
+    println!(
+        "oral voiced: {} vertices, harmonic replacement available",
+        p.vertices.len()
+    );
     for v in &p.vertices {
         println!("  {:?} Hz  confidence {:.3}", v.formants, v.confidence)
     }
@@ -158,8 +179,8 @@ fn main() -> Result<()> {
         }
 
         "validate" => {
-            load(arg(1)?)?;
-            println!("valid CDVP 1.0")
+            let p = load(arg(1)?)?;
+            println!("valid CDVP 1.{}", minor(&p))
         }
         "inspect" => report(&load(arg(1)?)?),
         "compile" => {
@@ -179,7 +200,9 @@ fn main() -> Result<()> {
                     .is_some_and(|x| x.eq_ignore_ascii_case("wav"))
                 {
                     match wav(&file) {
-                        Ok(x) => eprintln!("{}: {} accepted frames", file.display(), c.add(&x)?),
+                        Ok(x) => {
+                            eprintln!("{}: {} accepted oral frames", file.display(), c.add(&x)?)
+                        }
                         Err(e) => eprintln!("rejected {}: {e}", file.display()),
                     }
                 }

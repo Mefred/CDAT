@@ -83,6 +83,7 @@ fn segment_and_missing_coverage() {
         frames: 2,
         pitch: [100., 130., 180.],
         rms: 0.1,
+        noise: vec![],
         vertices: vec![vertex(400.), vertex(500.)],
     };
     let mut s = Solver::default();
