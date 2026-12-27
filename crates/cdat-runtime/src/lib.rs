@@ -284,8 +284,13 @@ impl Engine {
                 .map_or(0., |e| e.confidence * self.strength);
             let emergency = budget == Budget::FadeToDry;
             if let Some(power) = p.spectrum {
-                self.subpitch
-                    .condition(&mut output, p.pitch[0], self.strength, emergency);
+                self.subpitch.condition(
+                    &mut output,
+                    p.pitch[0],
+                    self.strength,
+                    self.baseline.previous.map(|(a, b, _)| b / a),
+                    emergency,
+                );
                 self.timbre.apply(
                     &mut self.bank,
                     &mut output,
