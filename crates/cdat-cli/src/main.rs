@@ -1,58 +1,10 @@
+mod input;
 use cdat_compiler::Compiler;
 use cdat_core::RATE;
 use cdat_profile::{Profile, LIMIT};
 use std::{fs, io::Read, path::Path};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn wav(path: &Path) -> Result<Vec<f64>> {
-    let mut reader = hound::WavReader::open(path)?;
-    let spec = reader.spec();
-    if spec.channels == 0 || !(8000..=192000).contains(&spec.sample_rate) {
-        return Err("unsupported WAV format".into());
-    }
-    let samples = match spec.sample_format {
-        hound::SampleFormat::Float => reader
-            .samples::<f32>()
-            .map(|s| s.map(f64::from))
-            .collect::<std::result::Result<Vec<_>, _>>()?,
-        hound::SampleFormat::Int => reader
-            .samples::<i32>()
-            .map(|s| s.map(|v| v as f64 / 2f64.powi(spec.bits_per_sample as i32 - 1)))
-            .collect::<std::result::Result<Vec<_>, _>>()?,
-    };
-    let mono: Vec<_> = samples
-        .chunks_exact(spec.channels as usize)
-        .map(|c| c.iter().sum::<f64>() / c.len() as f64)
-        .collect();
-    if mono.is_empty() || mono.iter().any(|x| !x.is_finite() || x.abs() > 1.) {
-        return Err("empty or invalid WAV".into());
-    }
-    if spec.sample_rate as usize == RATE {
-        return Ok(mono);
-    }
-    let ratio = spec.sample_rate as f64 / RATE as f64;
-    let cutoff = (1. / ratio).min(1.);
-    Ok((0..(mono.len() as f64 / ratio).round() as usize)
-        .map(|i| {
-            let t = i as f64 * ratio;
-            let mut sum = 0.;
-            let mut norm = 0.;
-            for (j, sample) in mono
-                .iter()
-                .enumerate()
-                .take(t as usize + 25)
-                .skip((t as usize).saturating_sub(23))
-            {
-                let d = std::f64::consts::PI * (j as f64 - t);
-                let u = d * cutoff;
-                let w = (1. + (d / 24.).cos()) * if u.abs() < 1e-9 { 1. } else { u.sin() / u };
-                sum += sample * w;
-                norm += w;
-            }
-            (sum / norm).clamp(-1., 1.)
-        })
-        .collect())
-}
 fn load(path: &str) -> Result<Profile> {
     let mut bytes = Vec::new();
     fs::File::open(path)?
@@ -136,7 +88,7 @@ fn main() -> Result<()> {
         "devices" | "live" => return Err("rebuild with --features live".into()),
         "convert" | "benchmark" | "test-identity" => {
             let cmd = arg(0)?;
-            let x = wav(Path::new(if cmd == "convert" {
+            let x = input::read(Path::new(if cmd == "convert" {
                 arg(1)?
             } else {
                 flag("--input")?
@@ -185,6 +137,9 @@ fn main() -> Result<()> {
         "inspect" => report(&load(arg(1)?)?),
         "compile" => {
             let input = Path::new(arg(1)?);
+            if !input.is_dir() && !input::supported(input) {
+                return Err("expected a WAV or M4A file".into());
+            }
             let mut files = if input.is_dir() {
                 fs::read_dir(input)?
                     .map(|entry| entry.map(|e| e.path()))
@@ -195,14 +150,12 @@ fn main() -> Result<()> {
             files.sort();
             let mut c = Compiler::default();
             for file in files {
-                if file
-                    .extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("wav"))
-                {
-                    match wav(&file) {
+                if input::supported(&file) {
+                    match input::read(&file) {
                         Ok(x) => {
                             eprintln!("{}: {} accepted oral frames", file.display(), c.add(&x)?)
                         }
+                        Err(e) if !input.is_dir() => return Err(e),
                         Err(e) => eprintln!("rejected {}: {e}", file.display()),
                     }
                 }

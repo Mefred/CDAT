@@ -12,6 +12,7 @@ cdat-core = { path = "../cdat-core" }
 cdat-compiler = { path = "../cdat-compiler" }
 cdat-profile = { path = "../cdat-profile" }
 hound = "3"
+symphonia = { version = "0.6.1", default-features = false, features = ["aac", "alac", "isomp4"] }
 
 [[bin]]
 name="cdat"

@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config ffmpeg
       - run: rustup update stable --no-self-update
       - run: rustup component add --toolchain stable rustfmt clippy
       - run: cargo +stable fmt --all -- --check
@@ -22,3 +22,6 @@ jobs:
       - name: Exercise live conversion on clocked ALSA devices
         if: runner.os == 'Linux'
         run: python3 tests/live/check.py
+      - name: Verify AAC and ALAC file import
+        if: runner.os == 'Linux'
+        run: python3 -B tests/m4a.py
