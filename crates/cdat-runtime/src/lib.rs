@@ -36,6 +36,14 @@ impl Baseline {
             .clamp(60., 500.)
     }
 }
+/// Live scheduling is external. Every tier advances the same sample timeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Budget {
+    Full,
+    HoldFilter,
+    FadeToDry,
+}
+
 #[derive(Default)]
 pub struct Engine {
     bank: Bank,
@@ -70,6 +78,9 @@ impl Engine {
         })
     }
     pub fn process(&mut self, input: &Block) -> Block {
+        self.process_with_budget(input, Budget::Full)
+    }
+    pub fn process_with_budget(&mut self, input: &Block, budget: Budget) -> Block {
         let clean = input.map(|x| if x.is_finite() { x.clamp(-1., 1.) } else { 0. });
         let mut start = 0;
         let dry = self.bank.process(&clean, |t, _, _| start = t);
@@ -83,29 +94,34 @@ impl Engine {
             return dry;
         }
         let Some(p) = &self.profile else { return dry };
-        let state = stream(samples, start).map(|e| {
-            self.voiced += 1;
-            let v = self.solver.solve(p, e.formants);
-            let pitch = if self.pitch {
-                let mapped = self
-                    .baseline
-                    .map(e.pitch, p.pitch, e.confidence * v.confidence);
-                e.pitch * (mapped / e.pitch).powf(self.strength)
-            } else {
-                e.pitch
-            };
-            (e, v, pitch)
-        });
-        self.synth.render(dry, state, self.strength).map(|x| {
-            if !x.is_finite() {
-                return 0.;
-            }
-            if x.abs() > 0.98 {
-                self.limited += 1;
-                self.max_reduction = self.max_reduction.max(1. - 0.98 / x.abs());
-            }
-            x.clamp(-0.98, 0.98)
-        })
+        let state = (budget != Budget::FadeToDry)
+            .then(|| stream(samples, start))
+            .flatten()
+            .map(|e| {
+                self.voiced += 1;
+                let v = self.solver.solve(p, e.formants);
+                let pitch = if self.pitch {
+                    let mapped = self
+                        .baseline
+                        .map(e.pitch, p.pitch, e.confidence * v.confidence);
+                    e.pitch * (mapped / e.pitch).powf(self.strength)
+                } else {
+                    e.pitch
+                };
+                (e, v, pitch)
+            });
+        self.synth
+            .render_with_budget(dry, state, self.strength, budget == Budget::Full)
+            .map(|x| {
+                if !x.is_finite() {
+                    return 0.;
+                }
+                if x.abs() > 0.98 {
+                    self.limited += 1;
+                    self.max_reduction = self.max_reduction.max(1. - 0.98 / x.abs());
+                }
+                x.clamp(-0.98, 0.98)
+            })
     }
 }
 #[test]

@@ -90,8 +90,18 @@ impl Filter {
         }
         d
     }
-    pub fn apply(&mut self, source: [f32; 3], target: [f32; 3], samples: &mut [f32; HOP]) {
-        let next = self.fit(source, target);
+    pub fn apply(
+        &mut self,
+        source: [f32; 3],
+        target: [f32; 3],
+        samples: &mut [f32; HOP],
+        refit: bool,
+    ) {
+        let next = if refit {
+            self.fit(source, target)
+        } else {
+            self.coeff
+        };
         for (i, x) in samples.iter_mut().enumerate() {
             let t = (i + 1) as f32 / HOP as f32;
             self.history.copy_within(..TAPS - 1, 1);
@@ -110,7 +120,12 @@ impl Filter {
 fn bounded() {
     let mut f = Filter::default();
     for _ in 0..20 {
-        f.apply([200., 800., 1700.], [900., 2700., 4500.], &mut [1.; HOP]);
+        f.apply(
+            [200., 800., 1700.],
+            [900., 2700., 4500.],
+            &mut [1.; HOP],
+            true,
+        );
         assert!(f.coeff.iter().map(|x| x.abs()).sum::<f32>() <= 2.);
     }
     let mut d = [10.; TAPS];

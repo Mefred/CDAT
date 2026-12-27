@@ -1,5 +1,5 @@
 use cdat_profile::{Profile, Vertex};
-use cdat_runtime::Engine;
+use cdat_runtime::{Budget, Engine};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 struct Counter;
@@ -35,6 +35,7 @@ fn processing_does_not_allocate() {
         true,
     )
     .unwrap();
+    let mut bypass = Engine::default();
     let before = CALLS.load(Relaxed);
     for n in 0..90 {
         let x = std::array::from_fn(|i| {
@@ -48,7 +49,20 @@ fn processing_does_not_allocate() {
                     .sum()
             }
         });
-        assert!(e.process(&x).iter().all(|s| s.is_finite()));
+        let budget = match n {
+            20..=24 => Budget::HoldFilter,
+            25..=35 => Budget::FadeToDry,
+            _ => Budget::Full,
+        };
+        let dry = bypass.process(&x);
+        let y = e.process_with_budget(&x, budget);
+        assert!(y.iter().all(|s| s.is_finite()));
+        if (30..=35).contains(&n) {
+            assert_eq!(dry, y);
+        }
+        if n == 50 {
+            assert_ne!(dry, y);
+        }
     }
     assert_eq!(before, CALLS.load(Relaxed));
     assert!(e.voiced > 0);

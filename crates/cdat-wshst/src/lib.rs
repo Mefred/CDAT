@@ -21,6 +21,15 @@ impl Synth {
         observation: Option<(Estimate<f32>, Vertex, f32)>,
         strength: f32,
     ) -> Block {
+        self.render_with_budget(dry, observation, strength, true)
+    }
+    pub fn render_with_budget(
+        &mut self,
+        dry: Block,
+        observation: Option<(Estimate<f32>, Vertex, f32)>,
+        strength: f32,
+        refit: bool,
+    ) -> Block {
         let desired = observation.map_or(0., |(e, v, _)| e.confidence * v.confidence * strength);
         let Some((e, v, pitch)) = observation.or(self.previous) else {
             return dry;
@@ -65,7 +74,8 @@ impl Synth {
         self.target_amp = target;
         self.source_amp = e.amplitude;
         let mut filtered = residual;
-        self.filter.apply(e.formants, v.formants, &mut filtered);
+        self.filter
+            .apply(e.formants, v.formants, &mut filtered, refit);
         self.weight = end;
         if end == 0. {
             *self = Self::default();
