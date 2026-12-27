@@ -1,8 +1,8 @@
 mod fir;
-use cdat_analysis::Estimate;
+use cdat_analysis::{Estimate, HISTORY};
 use cdat_core::*;
 use cdat_profile::Vertex;
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 #[derive(Default)]
 pub struct Synth {
@@ -15,6 +15,36 @@ pub struct Synth {
     previous: Option<(Estimate<f32>, Vertex, f32)>,
 }
 impl Synth {
+    /// Shape the pitched branch without exciting a second oscillator bank.
+    pub fn color(
+        &mut self,
+        mut signal: Block,
+        observation: Option<(Estimate<f32>, Vertex)>,
+        strength: f32,
+        refit: bool,
+    ) -> Block {
+        let desired = observation.map_or(0., |(e, v)| e.confidence * v.confidence * strength);
+        let current = observation.map(|(e, v)| (e, v, e.pitch));
+        let Some((e, v, pitch)) = current.or(self.previous) else {
+            return signal;
+        };
+        self.previous = Some((e, v, pitch));
+        let dry = signal;
+        self.filter.apply(e.formants, v.formants, &mut signal, refit);
+        let end = self.weight + (desired - self.weight).clamp(-0.25, 0.25);
+        let out = std::array::from_fn(|i| {
+            let t = (i + 1) as f32 / HOP as f32;
+            let gain = self.weight + t * (end - self.weight);
+            dry[i] + gain * (signal[i] - dry[i])
+        });
+        self.weight = end;
+        if end == 0. {
+            *self = Self::default();
+        }
+        out
+    }
+
+
     pub fn render(
         &mut self,
         dry: Block,
@@ -84,4 +114,96 @@ impl Synth {
             residual[i] + weights[i] * (filtered[i] - residual[i]) + replacement[i]
         })
     }
+}
+
+/// Two overlapping grains. Offsets are relative to the delayed dry sample.
+/// The active pair remains fixed until its crossfade completes.
+#[derive(Default)]
+pub struct Grains {
+    left: f32,
+    right: f32,
+    duration: f32,
+    age: f32,
+    mix: f32,
+}
+
+fn read(buf: &[f32; HISTORY], position: f32) -> f32 {
+    let i = position.floor() as usize;
+    let t = position - i as f32;
+    let [a, b, c, d] = [buf[i - 1], buf[i], buf[i + 1], buf[i + 2]];
+    let slope = 0.5 * (c - a);
+    let bend = a - 2.5 * b + 2. * c - 0.5 * d;
+    let cubic = 0.5 * (d - a) + 1.5 * (b - c);
+    b + t * (slope + t * (bend + t * cubic))
+}
+
+impl Grains {
+    fn advance(&mut self, source: f32, target: f32) {
+        self.left = self.right;
+        self.duration = RATE as f32 / target;
+        let period = RATE as f32 / source;
+        // Select the nearest whole source cycle to the next synthesis mark.
+        // Offsets stay within half a source period (400 samples at 60 Hz).
+        let next = self.left - self.duration;
+        self.right = next - period * (next / period).round();
+    }
+
+    /// Return a correction to add to the aligned output. An absent track
+    /// releases the previous pair without jumping to a new period.
+    pub fn correction(&mut self, buf: &[f32; HISTORY], track: Option<(f32, f32, f32)>) -> Block {
+        let (source, target, weight) = match track {
+            Some((a, b, w)) if (60.0..=500.).contains(&a) && (60.0..=500.).contains(&b) => {
+                (a, b, w.clamp(0., 1.))
+            }
+            _ if self.mix > 0. => (0., 0., 0.),
+            _ => return [0.; HOP],
+        };
+        if self.duration == 0. {
+            self.advance(source, target);
+        }
+        let end = self.mix + (weight - self.mix).clamp(-0.25, 0.25);
+        let delta = std::array::from_fn(|i| {
+            if self.age >= self.duration {
+                self.age -= self.duration;
+                if source > 0. {
+                    self.advance(source, target);
+                } else {
+                    self.left = self.right;
+                }
+            }
+            let x = (WINDOW + i) as f32;
+            let a = read(buf, x + self.left);
+            let b = read(buf, x + self.right);
+            let blend = 0.5 - 0.5 * (PI * self.age / self.duration).cos();
+            self.age += 1.;
+            let gain = self.mix + (end - self.mix) * (i + 1) as f32 / HOP as f32;
+            gain * (a + blend * (b - a) - buf[WINDOW + i])
+        });
+        self.mix = end;
+        if end == 0. {
+            *self = Self::default();
+        }
+        delta
+    }
+}
+
+#[test]
+fn aligned_identity_and_release() {
+    let buf = std::array::from_fn(|i| (i as f32 * 0.17).sin());
+    let mut grains = Grains::default();
+    for hz in [60., 125., 500.] {
+        let track = Some((hz, hz, 1.));
+        let mut identity = Grains::default();
+        for _ in 0..20 {
+            assert_eq!(identity.correction(&buf, track), [0.; HOP]);
+        }
+        for _ in 0..20 {
+            let delta = grains.correction(&buf, Some((hz, 192., 1.)));
+            assert!(delta.iter().all(|x| x.is_finite()));
+        }
+    }
+    for _ in 0..4 {
+        grains.correction(&buf, None);
+    }
+    assert_eq!(grains.correction(&buf, None), [0.; HOP]);
 }
