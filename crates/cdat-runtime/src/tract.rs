@@ -65,6 +65,16 @@ pub(super) struct Tract {
 }
 
 impl Tract {
+    pub fn warp(&self, target: [f32; 2]) -> f32 {
+        if self.updates < 80 {
+            return 0.;
+        }
+        let ratios = [
+            target[0] / self.pairs[0].center,
+            target[1] / self.pairs[1].center,
+        ];
+        ((ratios[0] * ratios[1]).sqrt() - 1.).clamp(-0.08, 0.18)
+    }
     pub fn observe(&mut self, formants: [f32; 3], target: [f32; 2]) {
         self.updates = self.updates.saturating_add(1);
         self.gap = 0;

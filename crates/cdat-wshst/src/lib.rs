@@ -127,6 +127,7 @@ pub struct Grains {
     right: f32,
     duration: f32,
     age: f32,
+    warp: f32,
     mix: f32,
 }
 
@@ -154,6 +155,17 @@ impl Grains {
     /// Return a correction to add to the aligned output. An absent track
     /// releases the previous pair without jumping to a new period.
     pub fn correction(&mut self, buf: &[f32; HISTORY], track: Option<(f32, f32, f32)>) -> Block {
+        self.warped(buf, track, 0.)
+    }
+
+    /// Change the local read rate around each fixed synthesis mark.
+    /// The extra displacement stays below 177 samples even at 60 Hz.
+    pub fn warped(
+        &mut self,
+        buf: &[f32; HISTORY],
+        track: Option<(f32, f32, f32)>,
+        warp: f32,
+    ) -> Block {
         let (source, target, weight) = match track {
             Some((a, b, w)) if (60.0..=500.).contains(&a) && (60.0..=500.).contains(&b) => {
                 (a, b, w.clamp(0., 1.))
@@ -181,6 +193,8 @@ impl Grains {
             }
         }
         let end = self.mix + (weight - self.mix).clamp(-0.25, 0.25);
+        let warp = if warp.is_finite() { warp } else { 0. };
+        let step = (warp.clamp(-0.15, 0.22) - self.warp).clamp(-0.002, 0.002);
         let delta = std::array::from_fn(|i| {
             if self.age >= self.duration {
                 self.age -= self.duration;
@@ -191,16 +205,21 @@ impl Grains {
                 }
             }
             let x = (WINDOW + i) as f32;
-            let a = read(buf, x + self.left);
-            let b = read(buf, x + self.right);
+            let rate = self.warp + step * (i + 1) as f32 / HOP as f32;
+            let a = read(buf, x + self.left + self.age * rate);
+            let b = read(buf, x + self.right + (self.age - self.duration) * rate);
             let blend = 0.5 - 0.5 * (PI * self.age / self.duration).cos();
             self.age += 1.;
             let gain = self.mix + (end - self.mix) * (i + 1) as f32 / HOP as f32;
             gain * (a + blend * (b - a) - buf[WINDOW + i])
         });
+        self.warp += step;
         self.mix = end;
         if end == 0. {
-            *self = Self::default();
+            *self = Self {
+                warp: self.warp,
+                ..Self::default()
+            };
         }
         delta
     }
@@ -346,4 +365,28 @@ fn pulse_strength_does_not_depend_on_start_phase() {
         }
         assert_eq!(pulses, 10);
     }
+}
+
+#[test]
+fn changes_resonance_without_moving_the_pulse_train() {
+    let mut grains = Grains::default();
+    let mut sums = [[0.; 2]; 3];
+    for n in 0..160 {
+        let phase = |i: usize| TAU * (n * HOP + i) as f32 / 480.;
+        let buf = std::array::from_fn(|i| phase(i).cos() + (10. * phase(i)).cos());
+        let change = grains.warped(&buf, Some((100., 100., 1.)), 0.1);
+        if n < 80 {
+            continue;
+        }
+        for (i, d) in change.iter().enumerate() {
+            let sample = buf[WINDOW + i] + d;
+            for (sum, h) in sums.iter_mut().zip([1., 10., 11.]) {
+                let (s, c) = (h * phase(i)).sin_cos();
+                sum[0] += sample * s;
+                sum[1] += sample * c;
+            }
+        }
+    }
+    let [fundamental, old, new] = sums.map(|[s, c]| s.hypot(c) / 4800.);
+    assert!(fundamental > 0.9 && new > 0.9 && old < 0.1);
 }

@@ -27,3 +27,7 @@ With `--no-pitch`, use source F0 for both oscillator banks. For weight w equal t
 ## Differential filter
 
 D fits a causal 128-tap kernel. Model each response as a normalized sum of three cosines decaying by 0.975 per sample. Minimize squared mismatch of truncated source convolution to target plus Σ(0.01+0.0001k²)d[k]² and 0.1 times squared movement from the previous filter. Up to five projected half-gradient steps start at 0.04 and halve on rejection. Soft threshold by 20 bisections to enforce L1 ≤2. Reject nonfinite or increasing steps. Linear interpolation preserves this convex bound. Cost O(5 × 128² + 120 × 128). Tap support extends 127 samples into history with no future delay. Phase delay varies with frequency and can be large near zeros. The L1 bound applies to the filtered residual alone.
+
+## Within-cycle resonance adjustment
+
+For CDVP 1.4, after 80 reliable oral observations, compute the geometric mean of the target-to-source ratios of median F2 and F3. Clamp to 0.92–1.18 and interpolate from unity by conversion strength. During active synthesis, slew the read rate by at most 0.002 per hop. For each grain, multiply its local time relative to its center by this rate. Both reads still crossfade on the original target clock. The adjusted reads use the existing history and lookahead. This shifts the spectral envelope within each grain while keeping pulse spacing independent of the estimated vocal tract length. Different vowels can bias the median estimates.

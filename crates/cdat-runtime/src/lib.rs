@@ -266,7 +266,8 @@ impl Engine {
             ) {
                 self.tract.observe(e.formants, target);
             }
-            let delta = self.grains.correction(samples, track);
+            let warp = p.upper_formants.map_or(0., |t| self.tract.warp(t)) * self.strength;
+            let delta = self.grains.warped(samples, track, warp);
             let shifted = std::array::from_fn(|i| eligible[i] + delta[i]);
             self.synth
                 .color(shifted, state, 0.18 * self.strength, refit)
