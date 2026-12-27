@@ -7,6 +7,7 @@ use std::f32::consts::{PI, TAU};
 #[derive(Default)]
 pub struct Synth {
     filter: fir::Filter,
+    tilt: Tilt,
     source_phase: [f32; 8],
     target_phase: [f32; 8],
     source_amp: [f32; 8],
@@ -33,13 +34,15 @@ impl Synth {
         self.filter
             .apply(e.formants, v.formants, &mut signal, refit);
         let end = self.weight + (desired - self.weight).clamp(-0.25, 0.25);
-        let out = std::array::from_fn(|i| {
+        let mut out = std::array::from_fn(|i| {
             let t = (i + 1) as f32 / HOP as f32;
             let gain = self.weight + t * (end - self.weight);
             dry[i] + gain * (signal[i] - dry[i])
         });
+        let balance = low_fraction(v.harmonics) - low_fraction(e.amplitude);
+        self.tilt.apply(&mut out, 1.2 * desired * balance);
         self.weight = end;
-        if end == 0. {
+        if end == 0. && self.tilt.amount == 0. {
             *self = Self::default();
         }
         out
@@ -236,5 +239,66 @@ fn move_harmonics_in_both_directions() {
         };
         assert!(level(target) > 0.01);
         assert!(level(target) > 5. * level(source));
+    }
+}
+
+/// Fraction of measured harmonic power in the first four partials.
+fn low_fraction(amplitudes: [f32; 8]) -> f32 {
+    let power = amplitudes.map(|a| a * a);
+    let total = power.iter().sum::<f32>();
+    (power[..4].iter().sum::<f32>() + 0.01 * total) / (1.02 * total + 1e-12)
+}
+
+#[derive(Default)]
+struct Tilt {
+    memory: f32,
+    amount: f32,
+}
+
+impl Tilt {
+    fn apply(&mut self, block: &mut Block, requested: f32) {
+        let target = requested.clamp(-0.22, 0.22);
+        let end = self.amount + (target - self.amount).clamp(-0.055, 0.055);
+        for (i, x) in block.iter_mut().enumerate() {
+            // First-order all-pass, approximately quadrature at 760 Hz.
+            // Adding it favors lows and subtracting it favors highs.
+            let phase = self.memory - 0.905 * *x;
+            self.memory = *x + 0.905 * phase;
+            let t = (i + 1) as f32 / HOP as f32;
+            *x += (self.amount + t * (end - self.amount)) * phase;
+        }
+        self.amount = end;
+    }
+}
+
+#[test]
+fn tilt_follows_target_balance_and_releases() {
+    let dark = [1., 0., 0., 0., 0., 0., 0., 0.];
+    let bright = [0., 0., 0., 0., 0., 1., 0., 0.];
+    let adjustment = low_fraction(dark) - low_fraction(bright);
+    let mut tilt = Tilt::default();
+    for amount in [adjustment, -adjustment, 0.] {
+        let mut power = [0.; 2];
+        for n in 0..24 {
+            let tone = |i: usize, h: f32| {
+                let t = (n * HOP + i) as f32 / RATE as f32;
+                (TAU * 200. * h * t).sin()
+            };
+            let dry = std::array::from_fn(|i| tone(i, 1.) + tone(i, 6.));
+            let mut wet = dry;
+            tilt.apply(&mut wet, amount);
+            if n >= 16 {
+                for (i, x) in wet.iter().enumerate() {
+                    power[0] += x * tone(i, 1.);
+                    power[1] += x * tone(i, 6.);
+                }
+                if amount == 0. {
+                    assert_eq!(wet, dry);
+                }
+            }
+        }
+        if amount != 0. {
+            assert!((power[0] - power[1]) * amount > 100.);
+        }
     }
 }
