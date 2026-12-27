@@ -269,6 +269,38 @@ impl Worker {
 mod tests {
     use super::*;
     #[test]
+    fn callback_path_has_fixed_delay_and_no_allocations() {
+        use crate::allocation_counter::allocations;
+        for hops in 2..=6 {
+            let (mut capture, mut worker, mut playback, stats) =
+                connect(Engine::default(), RATE, RATE);
+            playback.prefill = hops * HOP;
+            let before = allocations();
+            for block in 0..20 {
+                let mut input = [0i16; HOP];
+                if block == 0 {
+                    input[19] = 16384;
+                }
+                capture.write(&input, 1);
+                assert!(worker.tick());
+                let mut output = [0f32; HOP * 2];
+                playback.read(&mut output, 2);
+                for (i, pair) in output.as_chunks::<2>().0.iter().enumerate() {
+                    let expected = if block * HOP + i == DELAY + (hops - 1) * HOP + 19 {
+                        0.5
+                    } else {
+                        0.
+                    };
+                    assert!((pair[0] - expected).abs() < 2e-6);
+                    assert_eq!(pair[0], pair[1]);
+                }
+            }
+            assert_eq!(stats.starved.load(Relaxed), 0);
+            assert_eq!(before, allocations());
+        }
+    }
+
+    #[test]
     fn deadline_recovery() {
         let (_, mut w, _, stats) = connect(Engine::default(), RATE, RATE);
         w.account(Duration::from_micros(2100), Budget::Full);

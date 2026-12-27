@@ -1,21 +1,8 @@
 use cdat_profile::{Profile, Vertex};
 use cdat_runtime::{Budget, Engine};
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-struct Counter;
-static CALLS: AtomicUsize = AtomicUsize::new(0);
-#[global_allocator]
-static ALLOC: Counter = Counter;
-// This integration binary runs a single test. Forward all operations unchanged.
-unsafe impl GlobalAlloc for Counter {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        CALLS.fetch_add(1, Relaxed);
-        unsafe { System.alloc(l) }
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        unsafe { System.dealloc(p, l) }
-    }
-}
+#[path = "../../../tests/allocation_counter.rs"]
+mod allocation_counter;
+use allocation_counter::allocations;
 #[test]
 fn processing_does_not_allocate() {
     let mut e = Engine::new(
@@ -36,7 +23,7 @@ fn processing_does_not_allocate() {
     )
     .unwrap();
     let mut bypass = Engine::default();
-    let before = CALLS.load(Relaxed);
+    let before = allocations();
     for n in 0..90 {
         let x = std::array::from_fn(|i| {
             let phase = std::f32::consts::TAU * (n * 120 + i) as f32 / 384.;
@@ -68,6 +55,6 @@ fn processing_does_not_allocate() {
     for _ in 0..10 {
         assert_eq!(e.process(&[0.; 120]), [0.; 120]);
     }
-    assert_eq!(before, CALLS.load(Relaxed));
+    assert_eq!(before, allocations());
     assert!(e.voiced > 0);
 }

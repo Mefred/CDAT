@@ -5,3 +5,18 @@ Run `cargo test --release --locked -p cdat-cli --test flow -- --nocapture`. The 
 [Observed summaries](../benchmarks/synthetic.csv) came from a shared three-vCPU AMD EPYC 9V74 Linux environment using Rust 1.101.0 release builds. The first run preceded the live backend and history simplification. The second used all features. Each measures Engine processing only, including startup and seven flush hops, with nearest-rank percentiles and a 2500 µs deadline. These short runs cannot establish an optimization or sustained real-time reliability.
 
 For authorized speech run `cdat benchmark --profile target.cdvp --input source.wav`. For physical latency use wired loopback with timestamped impulses and synchronized input/output capture. Include driver and device queues and report the distribution independently of processing time. The 25–40 ms goal and sub-50 ms ceiling remain unverified.
+
+## Virtual microphone to playback
+
+On little-endian Linux with GCC, Python 3, ALSA development headers and pkg-config, run from the repository root
+
+```sh
+cargo build --locked --release -p cdat-cli --features live
+python3 tests/live/check.py
+```
+
+The harness builds a test-only ALSA PCM plugin in a temporary directory. The child process uses a private ALSA configuration, independent timerfd clocks and mono 30-frame periods. It reads generated source samples at 125 Hz F0 and records playback for three seconds. The standard CLI compiles the 160 Hz target before either live run. Tests check finite output, frame progress and the 480 Hz to 375 Hz magnitude ratio in five 200 ms windows from 1 to 2 seconds. Passing requires a ratio above two and mean target magnitude above 0.001. Scheduling counters are observations and do not gate shared CI.
+
+[One pair of runs](../benchmarks/virtual-live.csv) measured first non-silent playback at output indices 1231 (25.65 ms at 48 kHz) and 1193 (27.05 ms at 44.1 kHz). These indices include startup silence and depend on the relative stream start times. They cannot establish physical microphone-to-headphone latency. Both runs had late hops and playback starvation. In separate stress runs an extra queued hop added roughly 2.5 ms and failed to eliminate gaps. One worker stall reached 77.9 ms.
+
+The deterministic callback regression feeds a complete capture hop, runs one worker step and requests a matching playback hop. At 48 kHz the expected impulse index is input index + 840 + 120 × (prefill hops − 1). It checks every supported prefill setting with stereo playback and counts heap allocations in application code on the test thread. The drift regression separately simulates 30 seconds with the output clock faster or slower by approximately 417 ppm.

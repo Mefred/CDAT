@@ -1,4 +1,7 @@
 #![cfg(feature = "live")]
+#[cfg(test)]
+#[path = "../../../tests/allocation_counter.rs"]
+mod allocation_counter;
 mod bridge;
 use bridge::{Capture, Playback, Stats};
 use cdat_core::*;
