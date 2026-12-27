@@ -11,8 +11,15 @@ pub struct Estimate<T> {
     pub start: i64,
 }
 macro_rules! estimator {
-    ($name:ident,$t:ty) => {
+    ($name:ident,$inner:ident,$t:ty) => {
         pub fn $name(input: &[$t; HISTORY], start: i64) -> Option<Estimate<$t>> {
+            $inner(input, start, &mut None)
+        }
+        fn $inner(
+            input: &[$t; HISTORY],
+            start: i64,
+            period: &mut Option<Period<$t>>,
+        ) -> Option<Estimate<$t>> {
             let tau = std::f64::consts::TAU as $t;
             let rms = (input[960..].iter().map(|s| s * s).sum::<$t>() / 960.).sqrt();
             if !rms.is_finite() || rms < 0.0001 {
@@ -51,6 +58,11 @@ macro_rules! estimator {
             let delta = 0.5 * (scores[k + 1] - scores[k - 1])
                 / (2. * scores[k] - scores[k - 1] - scores[k + 1]).max(1e-8);
             let pitch = (12000. / (k as $t + delta)).clamp(60., 500.);
+            *period = Some(Period {
+                hz: pitch,
+                confidence: ((scores[k] - 0.55) / 0.45).clamp(0., 1.),
+                start,
+            });
             // Pre-emphasized, windowed order-14 autocorrelation LPC at 12 kHz.
             for i in (1..480).rev() {
                 x[i] = (x[i] - 0.96 * x[i - 1]) * (tau * i as $t / 960.).sin().powi(2);
@@ -147,12 +159,34 @@ macro_rules! estimator {
         }
     };
 }
-estimator!(stream, f32);
-estimator!(offline, f64);
+#[derive(Clone, Copy, Debug)]
+pub struct Period<T> {
+    pub hz: T,
+    pub confidence: T,
+    pub start: i64,
+}
+estimator!(stream, analyze_stream, f32);
+estimator!(offline, analyze_offline, f64);
+
+/// A reliable period can be present even when LPC yields fewer than three peaks.
+pub fn observe(input: &[f32; HISTORY], start: i64) -> (Option<Period<f32>>, Option<Estimate<f32>>) {
+    let mut period = None;
+    let oral = analyze_stream(input, start, &mut period);
+    (period, oral)
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn period_is_independent_of_formants() {
+        let x = std::array::from_fn(|i| (std::f32::consts::TAU * i as f32 / 320.).sin() * 0.1);
+        let (p, _) = observe(&x, 120);
+        let p = p.unwrap();
+        assert_eq!(p.start, 120);
+        assert!((p.hz - 150.).abs() < 0.2 && p.confidence > 0.99);
+        assert!(observe(&[0.; HISTORY], 120).0.is_none());
+    }
     #[test]
     fn vowel() {
         assert!(stream(&[0.; HISTORY], 0).is_none());
