@@ -28,13 +28,18 @@ macro_rules! estimator {
             }
             // Fixed 23 ms support for each lag. Prefer the earliest near-best peak.
             let mut scores = [0.0 as $t; 202];
-            for lag in 23..=201 {
-                let (mut dot, mut energy) = (0., 1e-12);
-                for (&a, &b) in x[201..].iter().zip(&x[201 - lag..]) {
-                    dot += a * b;
-                    energy += a * a + b * b;
+            // Adjacent lanes evaluate adjacent lags in reverse order. The
+            // summation order within each lag stays chronological.
+            let mut dots = [0.; 179];
+            let mut energies = [1e-12; 179];
+            for (i, &a) in x[201..].iter().enumerate() {
+                for (lane, &b) in x[i..i + 179].iter().enumerate() {
+                    dots[lane] += a * b;
+                    energies[lane] += a * a + b * b;
                 }
-                scores[lag] = 2. * dot / energy;
+            }
+            for lane in 0..179 {
+                scores[201 - lane] = 2. * dots[lane] / energies[lane];
             }
             let best = scores[24..=200].iter().copied().fold(0.0 as $t, <$t>::max);
             if best < 0.55 {
@@ -102,19 +107,29 @@ macro_rules! estimator {
             }
             let mut amplitude = [0.; 8];
             let mut phase = [0.; 8];
+            // All projections use the same window. Advance the eight complex
+            // oscillators together so each windowed sample is computed once.
+            let mut sin = [0.; 8];
+            let mut cos = [0.; 8];
             for h in 0..8 {
                 let omega = tau * pitch * (h + 1) as $t / 48000.;
-                let (s, c) = omega.sin_cos();
-                let (mut re, mut im) = (0., 0.);
-                let (mut u, mut v) = (1., 0.);
-                for (i, sample) in input[960..].iter().enumerate() {
-                    let w = (tau * i as $t / 1920.).sin().powi(2) * sample;
-                    re += u * w;
-                    im -= v * w;
-                    (u, v) = (u * c - v * s, u * s + v * c);
+                (sin[h], cos[h]) = omega.sin_cos();
+            }
+            let mut re = [0.; 8];
+            let mut im = [0.; 8];
+            let mut u = [1.; 8];
+            let mut v = [0.; 8];
+            for (i, sample) in input[960..].iter().enumerate() {
+                let w = (tau * i as $t / 1920.).sin().powi(2) * sample;
+                for h in 0..8 {
+                    re[h] += u[h] * w;
+                    im[h] -= v[h] * w;
+                    (u[h], v[h]) = (u[h] * cos[h] - v[h] * sin[h], u[h] * sin[h] + v[h] * cos[h]);
                 }
-                amplitude[h] = re.hypot(im) / 240.;
-                phase[h] = im.atan2(re);
+            }
+            for h in 0..8 {
+                amplitude[h] = re[h].hypot(im[h]) / 240.;
+                phase[h] = im[h].atan2(re[h]);
             }
             let total = amplitude.iter().sum::<$t>();
             if !total.is_finite() || total < 0.1 * rms {

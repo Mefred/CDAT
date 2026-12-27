@@ -56,14 +56,18 @@ impl Filter {
                 loss += weight * d[k] * d[k] + 0.1 * (d[k] - self.coeff[k]).powi(2);
                 grad[k] = weight * d[k] + 0.1 * (d[k] - self.coeff[k]);
             }
-            for i in 0..TAPS {
-                let mut error = -t[i];
-                for j in 0..=i {
-                    error += s[i - j] * d[j]
+            // Accumulate the truncated convolution by tap. Each contiguous
+            // suffix can be vectorized without reassociating its dot products.
+            let mut errors = t.map(|x| -x);
+            for (j, &tap) in d.iter().enumerate() {
+                for (e, &r) in errors[j..].iter_mut().zip(&s) {
+                    *e += r * tap;
                 }
+            }
+            for (i, error) in errors.into_iter().enumerate() {
                 loss += error * error;
-                for j in 0..=i {
-                    grad[j] += s[i - j] * error
+                for (g, &r) in grad.iter_mut().zip(s[..=i].iter().rev()) {
+                    *g += r * error;
                 }
             }
             loss
