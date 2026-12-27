@@ -1,5 +1,5 @@
 mod noise;
-use cdat_analysis::{stream, HISTORY};
+use cdat_analysis::{observe, Period, HISTORY};
 use cdat_core::*;
 use cdat_dsp::{
     masks::{apply_mask, Separator},
@@ -7,37 +7,86 @@ use cdat_dsp::{
 };
 use cdat_manifold::Solver;
 use cdat_profile::Profile;
-use cdat_wshst::Synth;
+use cdat_wshst::{Grains, Synth};
 
-#[derive(Default)]
+const BINS: usize = 224;
+
 struct Baseline {
-    quantiles: [f32; 3],
+    mass: [f32; BINS],
+    sum: [f32; BINS],
     frames: u32,
+    previous: Option<(f32, f32, f32)>,
+    missed: u8,
 }
+
+impl Default for Baseline {
+    fn default() -> Self {
+        Self {
+            mass: [0.; BINS],
+            sum: [0.; BINS],
+            frames: 0,
+            previous: None,
+            missed: 0,
+        }
+    }
+}
+
 impl Baseline {
     fn map(&mut self, hz: f32, target: [f32; 3], confidence: f32) -> f32 {
-        let x = hz.ln();
         if confidence < 0.4 {
             return hz;
         }
-        if self.frames == 0 {
-            self.quantiles = [x - 0.1, x, x + 0.1]
+        // Forget on voiced time only. Keep the within-bin mean so a steady
+        // tone does not pick up an audible detuning from histogram rounding.
+        let x = hz.ln();
+        let bin = (((hz / 60.).ln() * 100.) as usize).min(BINS - 1);
+        let mut total = 0.;
+        for (i, (m, s)) in self.mass.iter_mut().zip(&mut self.sum).enumerate() {
+            let weight = if i == bin { confidence } else { 0. };
+            *m = *m * 0.9995 + weight;
+            *s = *s * 0.9995 + x * weight;
+            total += *m;
         }
+        let [lo, mid, hi] = [0.1, 0.5, 0.9].map(|q| {
+            let mut left = q * total;
+            for (&m, &s) in self.mass.iter().zip(&self.sum) {
+                left -= m;
+                if left <= 0. && m > 0. {
+                    return s / m;
+                }
+            }
+            x
+        });
         self.frames = self.frames.saturating_add(1);
-        let step = if self.frames < 200 { 0.004 } else { 0.00025 };
-        for (m, q) in self.quantiles.iter_mut().zip([0.1, 0.5, 0.9]) {
-            *m += (x - *m).clamp(-step * (1. - q), step * q);
-        }
-        let [lo, mid, hi] = self.quantiles;
-        let range = if self.frames < 2000 {
+        let range = if self.frames < 400 || hi - lo < 0.08 {
             1.
         } else {
-            ((target[2] / target[0]).ln() / (hi - lo).max(0.05)).clamp(0.75, 1.25)
+            ((target[2] / target[0]).ln() / (hi - lo)).clamp(0.72, 1.2)
         };
-        let shift = (target[1].ln() + range * (x - mid) - x).clamp(-0.5, 0.5);
-        (x + shift * (self.frames as f32 / 100.).min(1.) * confidence)
-            .exp()
-            .clamp(60., 500.)
+        let shift = (target[1].ln() + range * (x - mid) - x).clamp(-1., 1.);
+        (x + shift).exp().clamp(60., 500.)
+    }
+
+    fn track(
+        &mut self,
+        period: Option<Period<f32>>,
+        target: [f32; 3],
+        strength: f32,
+    ) -> Option<(f32, f32, f32)> {
+        let Some(p) = period.filter(|p| p.confidence >= 0.4) else {
+            self.missed = self.missed.saturating_add(1);
+            if self.missed > 3 {
+                self.previous = None;
+            }
+            let (a, b, w) = self.previous?;
+            return Some((a, b, w * (1. - 0.15 * self.missed as f32)));
+        };
+        let mapped = self.map(p.hz, target, p.confidence);
+        let hz = p.hz * (mapped / p.hz).powf(strength);
+        let gain = (p.confidence * 1.8).min(1.) * (strength * 8.).min(1.);
+        self.missed = 0;
+        self.previous = Some((p.hz, hz.clamp(60., 500.), gain));
+        self.previous
     }
 }
 /// Live scheduling is external. Every tier advances the same sample timeline.
@@ -57,6 +106,7 @@ pub struct Engine {
     history: History,
     solver: Solver,
     synth: Synth,
+    grains: Grains,
     baseline: Baseline,
     profile: Option<Profile>,
     strength: f32,
@@ -92,6 +142,8 @@ impl Engine {
         self.history.0.fill(0.);
         self.solver = Solver::default();
         self.synth = Synth::default();
+        self.grains = Grains::default();
+        self.baseline.previous = None;
     }
     pub fn process(&mut self, input: &Block) -> Block {
         self.process_with_budget(input, Budget::Full)
@@ -108,6 +160,7 @@ impl Engine {
             return self.bank.process(&clean, |_, _, _| {});
         };
         let mut estimate = None;
+        let mut period = None;
         let (base, eligible) = self.bank.process_pair(&clean, |start, bins, branch| {
             if budget == Budget::FadeToDry {
                 self.separator.reset();
@@ -115,13 +168,13 @@ impl Engine {
                 return;
             }
             if start >= 0 {
-                estimate = stream(samples, start);
+                (period, estimate) = observe(samples, start);
             }
-            let pitch = estimate.map(|e| (e.pitch, e.confidence));
+            let pitch = period.map(|e| (e.hz, e.confidence));
             let masks = self.separator.analyze(bins, pitch);
             branch.copy_from_slice(bins);
             apply_mask(branch, &masks, |m| m.harmonic + 0.65 * m.residual);
-            let periodic = estimate.map_or(0., |e| e.confidence);
+            let periodic = period.map_or(0., |e| e.confidence);
             if self
                 .noise
                 .apply(bins, &masks, &p.noise, self.strength * (1. - periodic))
@@ -133,21 +186,27 @@ impl Engine {
         let state = estimate.map(|e| {
             self.voiced += 1;
             let v = self.solver.solve(p, e.formants);
-            let pitch = if self.pitch {
-                let mapped = self
-                    .baseline
-                    .map(e.pitch, p.pitch, e.confidence * v.confidence);
-                e.pitch * (mapped / e.pitch).powf(self.strength)
-            } else {
-                e.pitch
-            };
-            (e, v, pitch)
+            (e, v)
         });
-        let wet =
+        let refit = budget == Budget::Full;
+        let wet = if self.pitch {
+            let track = if budget == Budget::FadeToDry {
+                self.baseline.previous = None;
+                None
+            } else {
+                self.baseline.track(period, p.pitch, self.strength)
+            };
+            let delta = self.grains.correction(samples, track);
+            let shifted = std::array::from_fn(|i| eligible[i] + delta[i]);
             self.synth
-                .render_with_budget(eligible, state, self.strength, budget == Budget::Full);
-        // Add only the change in the eligible branch. The complementary
-        // turbulence, transient and reserved residual stay phase aligned.
+                .color(shifted, state, 0.18 * self.strength, refit)
+        } else {
+            let fixed = state.map(|(e, v)| (e, v, e.pitch));
+            self.synth
+                .render_with_budget(eligible, fixed, self.strength, refit)
+        };
+        // The grain correction is relative to the aligned full-band input.
+        // Keep the WOLA noise edit and apply color only to the shifted branch.
         std::array::from_fn(|i| {
             let x = base[i] + (wet[i] - eligible[i]);
             if !x.is_finite() {
@@ -171,4 +230,27 @@ fn relative_mapping() {
     }
     let raised = baseline.map(132., target, 1.);
     assert!((raised - 176.).abs() < 0.1);
+}
+
+#[test]
+fn short_gaps_release_and_do_not_train() {
+    let mut baseline = Baseline::default();
+    let target = [150., 190., 235.];
+    let period = Period {
+        hz: 80.,
+        confidence: 1.,
+        start: 0,
+    };
+    for _ in 0..200 {
+        baseline.track(Some(period), target, 1.);
+    }
+    let mut last = 1.;
+    for _ in 0..3 {
+        let (_, hz, weight) = baseline.track(None, target, 1.).unwrap();
+        assert!((hz - 190.).abs() < 0.1);
+        assert!(weight < last);
+        last = weight;
+    }
+    assert!(baseline.track(None, target, 1.).is_none());
+    assert_eq!(baseline.frames, 200);
 }
