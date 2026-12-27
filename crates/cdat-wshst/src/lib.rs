@@ -162,7 +162,23 @@ impl Grains {
             _ => return [0.; HOP],
         };
         if self.duration == 0. {
+            // Start the grain clock on a strong pulse, independent of the
+            // hop boundary. One source cycle fits in the existing lookahead.
+            let period = RATE as f32 / source;
+            let cycle = &buf[WINDOW..WINDOW + period.ceil() as usize];
+            let mut peak = 0;
+            for (i, x) in cycle.iter().enumerate() {
+                if x.abs() > cycle[peak].abs() {
+                    peak = i;
+                }
+            }
+            self.age = (period - peak as f32) % period;
             self.advance(source, target);
+            // At most eight additional marks for the allowed 60–500 Hz.
+            while self.age >= self.duration {
+                self.age -= self.duration;
+                self.advance(source, target);
+            }
         }
         let end = self.mix + (weight - self.mix).clamp(-0.25, 0.25);
         let delta = std::array::from_fn(|i| {
@@ -300,5 +316,34 @@ fn tilt_follows_target_balance_and_releases() {
         if amount != 0. {
             assert!((power[0] - power[1]) * amount > 100.);
         }
+    }
+}
+
+#[test]
+fn pulse_strength_does_not_depend_on_start_phase() {
+    // A pulse half a source period away from an arbitrary grain center
+    // would fall exactly on a window zero during an octave-up shift.
+    for offset in [0, 60, 120, 180, 240, 360, 479] {
+        let mut grains = Grains::default();
+        let mut pulses = 0;
+        for n in 0..24 {
+            let buf = std::array::from_fn(|i| {
+                let index = (n * HOP + i) % 480;
+                f32::from(u8::from(index == offset))
+            });
+            let delta = grains.correction(&buf, Some((100., 200., 1.)));
+            if n >= 4 {
+                for (i, change) in delta.iter().enumerate() {
+                    let x = buf[WINDOW + i] + change;
+                    if (n * HOP + i) % 240 == offset % 240 {
+                        assert!((x - 1.).abs() < 1e-5);
+                        pulses += 1;
+                    } else {
+                        assert!(x.abs() < 1e-5);
+                    }
+                }
+            }
+        }
+        assert_eq!(pulses, 10);
     }
 }
