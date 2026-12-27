@@ -87,7 +87,7 @@ fn main() -> Result<()> {
         "devices" => cdat_audio::devices()?,
         #[cfg(feature = "live")]
         "live" => {
-            let device = |key: &str| {
+            let option = |key: &str| {
                 if args.iter().any(|v| v == key) {
                     flag(key).map(Some)
                 } else {
@@ -99,15 +99,16 @@ fn main() -> Result<()> {
             } else {
                 make_engine()?
             };
-            let seconds = device("--seconds")?.map(str::parse::<u32>).transpose()?;
+            let seconds = option("--seconds")?.map(str::parse::<u32>).transpose()?;
             if seconds == Some(0) {
                 return Err("--seconds must be positive".into());
             }
             cdat_audio::live_for(
                 engine,
-                device("--input-device")?,
-                device("--output-device")?,
+                option("--input-device")?,
+                option("--output-device")?,
                 seconds.map(|v| std::time::Duration::from_secs(v.into())),
+                option("--prefill-hops")?.unwrap_or("3").parse()?,
             )?
         }
         #[cfg(not(feature = "live"))]

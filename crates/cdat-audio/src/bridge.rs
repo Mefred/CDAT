@@ -16,6 +16,7 @@ const DEADLINE: Duration = Duration::from_micros(2500);
 #[derive(Default)]
 pub struct Stats {
     pub drops: AtomicUsize,
+    pub discarded: AtomicUsize,
     pub starved: AtomicUsize,
     pub errors: AtomicUsize,
     pub hops: AtomicUsize,
@@ -39,6 +40,8 @@ pub struct Playback {
     rx: Consumer<f32>,
     stats: Arc<Stats>,
     ratio: f32,
+    pub prefill: usize,
+    seen_drops: usize,
     active: bool,
     phase: f32,
     left: f32,
@@ -52,6 +55,7 @@ pub struct Worker {
     rx: Consumer<f32>,
     tx: Producer<f32>,
     stats: Arc<Stats>,
+    seen_drops: usize,
     hold: u8,
     emergency: u8,
 }
@@ -76,12 +80,15 @@ pub fn connect(
             rx,
             tx: send,
             stats: stats.clone(),
+            seen_drops: 0,
             hold: 0,
             emergency: 0,
         },
         Playback {
             rx: receive,
             ratio: RATE as f32 / output as f32,
+            prefill: 3 * HOP,
+            seen_drops: 0,
             active: false,
             phase: 0.,
             left: 0.,
@@ -128,10 +135,14 @@ impl Capture {
 impl Playback {
     pub fn read<T: Sample + FromSample<f32>>(&mut self, data: &mut [T], channels: usize) {
         let frames = data.len() / channels;
+        if discard_on_overflow(&mut self.rx, &self.stats, &mut self.seen_drops) {
+            self.active = false;
+            self.drift = 0.;
+        }
         let available = self.rx.slots();
         let demand = (frames as f32 * self.ratio).ceil() as usize;
         // Retain one hop of slack even when the host callback is bigger than a hop.
-        let target = (demand + HOP).clamp(3 * HOP, CAPACITY);
+        let target = (demand + HOP).clamp(self.prefill, CAPACITY);
         if !self.active && available >= target {
             self.active = true;
             self.phase = 0.;
@@ -182,6 +193,20 @@ impl Playback {
         self.stats.played.fetch_add(frames, Relaxed);
     }
 }
+// Snapshot and consume only the old prefix. Concurrent writes remain queued.
+fn discard_on_overflow(queue: &mut Consumer<f32>, stats: &Stats, seen: &mut usize) -> bool {
+    let dropped = stats.drops.load(Relaxed);
+    if dropped == *seen {
+        return false;
+    }
+    *seen = dropped;
+    let count = queue.slots();
+    if let Ok(chunk) = queue.read_chunk(count) {
+        chunk.commit_all();
+        stats.discarded.fetch_add(count, Relaxed);
+    }
+    true
+}
 impl Worker {
     fn budget(&mut self) -> Budget {
         if self.emergency > 0 {
@@ -209,6 +234,10 @@ impl Worker {
             .fetch_max(elapsed.as_micros() as usize, Relaxed);
     }
     pub fn tick(&mut self) -> bool {
+        if discard_on_overflow(&mut self.rx, &self.stats, &mut self.seen_drops) {
+            self.engine.discontinuity();
+            return false;
+        }
         if self.rx.slots() < HOP || self.tx.slots() < HOP {
             return false;
         }
@@ -279,6 +308,16 @@ mod tests {
         assert!((y[119] - 0.5).abs() < 1e-6);
         c.write(&[1f32; CAPACITY + 1], 1);
         assert_eq!(stats.drops.load(Relaxed), 1);
+        assert!(!worker.tick());
+        p.read(&mut y, 1);
+        assert!(stats.discarded.load(Relaxed) >= CAPACITY);
+        assert!(!p.active);
+        for _ in 0..16 {
+            c.write(&[-0.25f32; HOP], 1);
+            assert!(worker.tick());
+            p.read(&mut y, 1);
+        }
+        assert!((y[119] + 0.25).abs() < 1e-5);
     }
     #[test]
     fn rate_conversion_and_stereo() {

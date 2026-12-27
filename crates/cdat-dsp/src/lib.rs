@@ -40,6 +40,14 @@ impl Default for Bank {
     }
 }
 impl Bank {
+    /// Discard overlap across a discontinuity, keeping FFT plans and scratch.
+    pub fn reset(&mut self) {
+        self.input.fill(0.);
+        self.sum.fill(0.);
+        self.norm.fill(0.);
+        self.next = -(DELAY as i64);
+    }
+
     pub fn process(
         &mut self,
         x: &Block,

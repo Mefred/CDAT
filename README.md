@@ -31,10 +31,13 @@ Build with a current stable Rust toolchain and the platform's audio development 
 ```sh
 cargo build --release -p cdat-cli --features live
 target/release/cdat devices
+target/release/cdat live --bypass --seconds 5
 target/release/cdat live --profile target.cdvp
 ```
 
-Select devices with `--input-device "name"` and `--output-device "name"`. Both must support 48 kHz float streams. Press Ctrl-C to end. Device latency and stability have yet to be measured.
+Select devices with `--input-device "name"` and `--output-device "name"`. The endpoints can use different rates (48 or 44.1 kHz) and formats (float32, int16, uint16 or int32). Press Ctrl-C to stop or use `--seconds 30` for a timed run.
+
+Use `--strength 0.7` or `--no-pitch` to adjust conversion. If playback breaks up, try `--prefill-hops 4` instead of the default 3. Each extra hop adds about 2.5 ms. See [live diagnostics](docs/realtime.md) for the counters and fallback behavior. The original voice can pass through during overload or uncertain analysis. This is unsuitable for anonymization.
 
 Read the [implementation status](docs/implementation-status.md) before evaluating this research prototype.
 

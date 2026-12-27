@@ -77,6 +77,13 @@ impl Engine {
             ..Self::default()
         })
     }
+    /// A discontinuity invalidates phase and overlap, but not the speaker baseline.
+    pub fn discontinuity(&mut self) {
+        self.bank.reset();
+        self.history.0.fill(0.);
+        self.solver = Solver::default();
+        self.synth = Synth::default();
+    }
     pub fn process(&mut self, input: &Block) -> Block {
         self.process_with_budget(input, Budget::Full)
     }

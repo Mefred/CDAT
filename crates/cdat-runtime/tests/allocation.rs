@@ -64,6 +64,10 @@ fn processing_does_not_allocate() {
             assert_ne!(dry, y);
         }
     }
+    e.discontinuity();
+    for _ in 0..10 {
+        assert_eq!(e.process(&[0.; 120]), [0.; 120]);
+    }
     assert_eq!(before, CALLS.load(Relaxed));
     assert!(e.voiced > 0);
 }

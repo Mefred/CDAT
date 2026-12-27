@@ -140,23 +140,28 @@ macro_rules! open_stream {
     };
 }
 pub fn live(engine: Engine, input: Option<&str>, output: Option<&str>) -> Result<()> {
-    live_for(engine, input, output, None)
+    live_for(engine, input, output, None, 3)
 }
 pub fn live_for(
     engine: Engine,
     input: Option<&str>,
     output: Option<&str>,
     duration: Option<Duration>,
+    prefill_hops: usize,
 ) -> Result<()> {
+    if !(2..=6).contains(&prefill_hops) {
+        return Err("--prefill-hops must be between 2 and 6".into());
+    }
     let mic = select(input, true)?;
     let speaker = select(output, false)?;
     let ic = config(&mic, true)?;
     let oc = config(&speaker, false)?;
-    let (source, mut worker, sink, stats) = bridge::connect(
+    let (source, mut worker, mut sink, stats) = bridge::connect(
         engine,
         ic.config.sample_rate.0 as usize,
         oc.config.sample_rate.0 as usize,
     );
+    sink.prefill = prefill_hops * HOP;
     let capture = open_stream!(input_stream, &mic, ic, source, stats)?;
     let playback = open_stream!(output_stream, &speaker, oc, sink, stats)?;
     eprintln!(
@@ -192,7 +197,19 @@ pub fn live_for(
                     stats.played.load(Relaxed),
                     stats.hops.load(Relaxed),
                 ];
-                eprintln!("frames in={} out={} hops={} voiced={} drops={} underruns={} late={} held={} faded={} limited={} max_us={}",current[0],current[1],current[2],stats.voiced.load(Relaxed),stats.drops.load(Relaxed),stats.starved.load(Relaxed),stats.late.load(Relaxed),stats.held.load(Relaxed),stats.faded.load(Relaxed),stats.limited.load(Relaxed),stats.peak_us.load(Relaxed));
+                eprintln!(
+                    "frames in={} out={} hops={} voiced={} drops={} discarded={} underruns={} late={} held={} faded={} limited={} max_us={}",
+                    current[0], current[1], current[2],
+                    stats.voiced.load(Relaxed),
+                    stats.drops.load(Relaxed),
+                    stats.discarded.load(Relaxed),
+                    stats.starved.load(Relaxed),
+                    stats.late.load(Relaxed),
+                    stats.held.load(Relaxed),
+                    stats.faded.load(Relaxed),
+                    stats.limited.load(Relaxed),
+                    stats.peak_us.load(Relaxed)
+                );
                 if last.elapsed().as_secs() >= 2 && current.iter().zip(counts).any(|(x, y)| *x == y)
                 {
                     break Err("audio stopped advancing, check selected devices".into());
