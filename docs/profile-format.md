@@ -1,0 +1,23 @@
+# CDVP 1.0 · experimental oral subset
+
+Little endian. All offsets are bytes. The reader accepts only this canonical layout, at most 4096 bytes. Changes to payload semantics require a version bump. All unspecified bytes are zero.
+
+The 64-byte HEAD starts with ASCII CDVP at 0, u16 major 1 and minor 0 at 4 and 6, u32 header size 64, flags 0, rate 48000 and directory count 12 at 8,12,16,20. At 24 and 32 are u64 directory offset 64 and exact file length. At 40 are 16 identifier bytes. No HEAD directory entry.
+
+Each 64-byte entry stores ASCII tag at 0, u32 flags 0 at 4, u64 absolute offset, length and count at 8,16,24, u32 stride and schema 1 at 32,36. Length equals count times stride. Payloads start at 832 and follow in table order at the next multiple of 64 (inclusive). Empty ranges consume no space. No trailing padding.
+
+|Tag|Count × stride|Packed fields in order|
+|---|---|---|
+|META|1 × 24|identifier copy, u32 recording count and accepted frame count|
+|BASE|1 × 16|f32 pitch p10, median, p90 in Hz and median linear RMS|
+|CHRT|1 × 8|u32 oral chart 1 and dimension 3, unit log-coordinate scales|
+|VERT|n × 4|f32 joint confidence [0,1], n from 1 to 16|
+|SIMP|n−1 × 8|u32 pair i, i+1 for adjacent vertices|
+|INDX|n × 4|u32 indices 0 through n−1 in ascending F1 order|
+|RSNS|n × 12|three f32 formant frequencies in Hz|
+|GLOT|n × 32|eight f32 nonnegative harmonic proportions summing to one within 1e-5|
+|NOIS, TRAN|each 0 × 4|unavailable|
+|SAFE|1 × 8|f32 FIR L1 ceiling 2 and output peak 0.98|
+|HASH|1 × 32|SHA-256 of entire file with these 32 bytes zeroed|
+
+Pitch must be ordered in 60–500 Hz, RMS in 1e-5–1, recordings positive and frames at least n. F1–3 ranges are 150–1200, 500–3500 and 1300–5000 Hz with gaps ≥100 Hz. No raw filters or stored interpolation weights are accepted. The decoder validates values then compares the entire canonical encoding including fixed safety limits. Cost is linear in file size. The digest detects corruption and provides no authentication or proof of consent. No calibration, pulse phase, scattering certificates or non-oral observations are implied.
