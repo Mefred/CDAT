@@ -4,4 +4,4 @@ Offline, the CLI reads normalized PCM with Hound and converts channel means to 4
 
 At runtime, the profile reader validates before Engine construction. Engine owns analysis history, WOLA buffers, the previous correspondence and velocity, pitch estimates, oscillator phases, FIR state and diagnostics. The audio and benchmark crates feed the same 120-sample f32 interface. The compiler and original recordings are absent from this path.
 
-The [DSP](dsp.md) supplies a delay-aligned dry waveform and acoustic evidence. The [solver and synthesis](mathematics.md) currently operate on harmonic estimates and a combined residual. Future work splits residual energy into complementary turbulence, transient and remaining masks, and adds chart-specific transport. See [limitations](limitations.md).
+The [DSP](dsp.md) supplies a delay-aligned dry waveform and acoustic evidence. The [solver and synthesis](mathematics.md) process the harmonic mask and part of the residual. Turbulence and transient masks stay outside the oral transport branch. See [limitations](limitations.md).

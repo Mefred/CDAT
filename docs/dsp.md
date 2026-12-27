@@ -1,7 +1,20 @@
 # Framing and evidence
 
-At frame start t, the 960 samples from t through t+959 receive the periodic square-root Hann sin(πn/960). RustFFT transforms 1024 samples with zero padding. After inverse transform, divide by 1024, multiply by the same window and sum. Divide by accumulated squared windows, whose steady-state sum is four. Startup uses seven hops of zero history and suppresses negative timestamps. Append seven zero hops at EOF and trim the equivalent prefix plus any final block padding. The identity regression requires absolute error below 2e-6 on normalized samples. FFT cost is O(F log F) with fixed scratch. The first engine uses the identity spectrum and performs transport in the time domain.
+At frame start t, the 960 samples from t through t+959 receive the periodic square-root Hann sin(πn/960). RustFFT transforms 1024 samples with zero padding. After inverse transform, divide by 1024, multiply by the same window and sum. Divide by accumulated squared windows, whose steady-state sum is four. Startup uses seven hops of zero history and suppresses negative timestamps. Append seven zero hops at EOF and trim the equivalent prefix plus any final block padding. The identity regression requires absolute error below 2e-6 on normalized samples. FFT cost is O(F log F) with fixed scratch. Bypass uses the identity spectrum. Conversion uses the complementary masks below.
 
 Analysis also reads 960 earlier samples. Four-sample means reduce the rate to 12 kHz. Scan lags 24–200 on 279 shared samples, scoring twice the dot product divided by summed energies plus a small floor. Select the earliest local maximum within 94% of the best and refine with a three-point parabola. Reject scores below 0.55 and map scores up to unity linearly to confidence.
 
 Pre-emphasize at 0.96 and apply a Hann taper. Solve order-14 autocorrelation LPC by Levinson recursion with diagonal loading 0.01% plus 1e-12. Reject unstable steps. Use the first three admissible envelope peaks at 25 Hz spacing. These approximate resonances and have no separate bandwidth estimate. For the latest 960 samples, Hann-weighted complex projections of harmonics 1–8 supply amplitudes and phases relative to t. RMS below 1e-4, weak harmonic sum or missing evidence returns None. A valid observation shares one periodicity confidence and timestamp. Per-frame cost scales with lag count times history, LPC order times grid size and eight projections times window length.
+
+## Complementary time-frequency masks
+
+For each positive-frequency bin let A and B be current and previous magnitude. Use power P=A². Predict phase by rotating the previous complex bin by 2πkH/N. Coherence C is the real normalized dot product with that prediction clipped to [0,1]. Use 1e-12 in its denominator. Flatness F is the geometric/arithmetic mean ratio of P+1e-12 in each consecutive group of 16 bins. Include the final Nyquist bin on its own.
+
+Use sat for clipping to [0,1]. The frame onset score is the larger of 0.72 times its previous value and sat(3 × (Σ max(A−B,0)² / (Σ P + 1e-8) − 0.04)). Let d be frequency offset from the closest positive harmonic divided by 0.3 F0 clipped to 35–90 Hz. Periodic evidence Q equals pitch confidence times (0.6 + 0.4 C)/(1+d⁴), or zero without evidence. Per-bin weights are
+
+- Transient T = onset × (0.5 + 0.5 sat(1 − B/(A + 1e-9))) × (1 − 0.5 Q)
+- Harmonic H = (1 − T) Q
+- Turbulence Bn = (1 − T)(1 − Q) sat(F(1.5 − 0.5 C))
+- Residual R = (1 − T)(1 − Q)(1 − sat(F(1.5 − 0.5 C)))
+
+Mirror real weights onto negative frequencies. H+Bn+T+R sums to one before processing. The engine shares the forward FFT across two normalized inverse transforms. The second reconstructs H+0.65 R. Only its change under oral synthesis is added to the main waveform. This keeps the complementary branch out of the oral FIR. The split uses O(N) extra storage and O(N log N) work, with no extra lookahead. Emergency fade skips new mask estimates. These are initial acoustic weights. They do not establish physical separation or post-conversion energy conservation.

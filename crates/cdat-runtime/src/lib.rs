@@ -1,6 +1,9 @@
 use cdat_analysis::{stream, HISTORY};
 use cdat_core::*;
-use cdat_dsp::Bank;
+use cdat_dsp::{
+    masks::{apply_mask, Separator},
+    Bank,
+};
 use cdat_manifold::Solver;
 use cdat_profile::Profile;
 use cdat_wshst::Synth;
@@ -47,6 +50,7 @@ pub enum Budget {
 #[derive(Default)]
 pub struct Engine {
     bank: Bank,
+    separator: Separator,
     history: History,
     solver: Solver,
     synth: Synth,
@@ -80,6 +84,7 @@ impl Engine {
     /// A discontinuity invalidates phase and overlap, but not the speaker baseline.
     pub fn discontinuity(&mut self) {
         self.bank.reset();
+        self.separator.reset();
         self.history.0.fill(0.);
         self.solver = Solver::default();
         self.synth = Synth::default();
@@ -89,46 +94,56 @@ impl Engine {
     }
     pub fn process_with_budget(&mut self, input: &Block, budget: Budget) -> Block {
         let clean = input.map(|x| if x.is_finite() { x.clamp(-1., 1.) } else { 0. });
-        let mut start = 0;
-        let dry = self.bank.process(&clean, |t, _, _| start = t);
         if self.strength == 0. {
-            return dry;
+            return self.bank.process(&clean, |_, _, _| {});
         }
         let samples = &mut self.history.0;
         samples.copy_within(HOP.., 0);
         samples[HISTORY - HOP..].copy_from_slice(&clean);
-        if start < 0 {
-            return dry;
-        }
+        let mut estimate = None;
+        let (dry, eligible) = self.bank.process_pair(&clean, |start, bins, branch| {
+            if budget == Budget::FadeToDry {
+                self.separator.reset();
+                return;
+            }
+            if start >= 0 {
+                estimate = stream(samples, start);
+            }
+            let pitch = estimate.map(|e| (e.pitch, e.confidence));
+            let masks = self.separator.analyze(bins, pitch);
+            branch.copy_from_slice(bins);
+            apply_mask(branch, &masks, |m| m.harmonic + 0.65 * m.residual);
+        });
         let Some(p) = &self.profile else { return dry };
-        let state = (budget != Budget::FadeToDry)
-            .then(|| stream(samples, start))
-            .flatten()
-            .map(|e| {
-                self.voiced += 1;
-                let v = self.solver.solve(p, e.formants);
-                let pitch = if self.pitch {
-                    let mapped = self
-                        .baseline
-                        .map(e.pitch, p.pitch, e.confidence * v.confidence);
-                    e.pitch * (mapped / e.pitch).powf(self.strength)
-                } else {
-                    e.pitch
-                };
-                (e, v, pitch)
-            });
-        self.synth
-            .render_with_budget(dry, state, self.strength, budget == Budget::Full)
-            .map(|x| {
-                if !x.is_finite() {
-                    return 0.;
-                }
-                if x.abs() > 0.98 {
-                    self.limited += 1;
-                    self.max_reduction = self.max_reduction.max(1. - 0.98 / x.abs());
-                }
-                x.clamp(-0.98, 0.98)
-            })
+        let state = estimate.map(|e| {
+            self.voiced += 1;
+            let v = self.solver.solve(p, e.formants);
+            let pitch = if self.pitch {
+                let mapped = self
+                    .baseline
+                    .map(e.pitch, p.pitch, e.confidence * v.confidence);
+                e.pitch * (mapped / e.pitch).powf(self.strength)
+            } else {
+                e.pitch
+            };
+            (e, v, pitch)
+        });
+        let wet =
+            self.synth
+                .render_with_budget(eligible, state, self.strength, budget == Budget::Full);
+        // Add only the change in the eligible branch. The complementary
+        // turbulence, transient and reserved residual stay phase aligned.
+        std::array::from_fn(|i| {
+            let x = dry[i] + (wet[i] - eligible[i]);
+            if !x.is_finite() {
+                return 0.;
+            }
+            if x.abs() > 0.98 {
+                self.limited += 1;
+                self.max_reduction = self.max_reduction.max(1. - 0.98 / x.abs());
+            }
+            x.clamp(-0.98, 0.98)
+        })
     }
 }
 #[test]

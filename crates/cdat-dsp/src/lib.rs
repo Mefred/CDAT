@@ -1,3 +1,4 @@
+pub mod masks;
 use cdat_core::*;
 use rustfft::{num_complex::Complex32 as C, Fft, FftPlanner};
 use std::sync::Arc;
@@ -11,6 +12,8 @@ pub struct Bank {
     bins: [C; FFT],
     sum: [f32; WINDOW],
     norm: [f32; WINDOW],
+    branch_sum: [f32; WINDOW],
+    branch: [C; FFT],
     next: i64,
 }
 impl Default for Bank {
@@ -35,6 +38,8 @@ impl Default for Bank {
             bins: [C::default(); FFT],
             sum: [0.; WINDOW],
             norm: [0.; WINDOW],
+            branch_sum: [0.; WINDOW],
+            branch: [C::default(); FFT],
             next: -(DELAY as i64),
         }
     }
@@ -44,6 +49,7 @@ impl Bank {
     pub fn reset(&mut self) {
         self.input.fill(0.);
         self.sum.fill(0.);
+        self.branch_sum.fill(0.);
         self.norm.fill(0.);
         self.next = -(DELAY as i64);
     }
@@ -53,6 +59,32 @@ impl Bank {
         x: &Block,
         edit: impl FnOnce(i64, &[f32; WINDOW], &mut [C; FFT]),
     ) -> Block {
+        self.process_inner(x, |t, input, bins, _| {
+            edit(t, input, bins);
+            false
+        })
+        .0
+    }
+
+    /// Share analysis, timestamps and normalization across the dry path and
+    /// one independently masked branch. The caller fills the second spectrum.
+    pub fn process_pair(
+        &mut self,
+        x: &Block,
+        split: impl FnOnce(i64, &[C; FFT], &mut [C; FFT]),
+    ) -> (Block, Block) {
+        self.process_inner(x, |t, _, bins, branch| {
+            branch.fill(C::default());
+            split(t, bins, branch);
+            true
+        })
+    }
+
+    fn process_inner(
+        &mut self,
+        x: &Block,
+        edit: impl FnOnce(i64, &[f32; WINDOW], &mut [C; FFT], &mut [C; FFT]) -> bool,
+    ) -> (Block, Block) {
         self.input.copy_within(HOP.., 0);
         self.input[DELAY..].copy_from_slice(x);
         self.bins.fill(C::default());
@@ -66,21 +98,30 @@ impl Bank {
         }
         self.forward
             .process_with_scratch(&mut self.bins, &mut self.scratch);
-        edit(self.next, &self.input, &mut self.bins);
+        if edit(self.next, &self.input, &mut self.bins, &mut self.branch) {
+            self.inverse
+                .process_with_scratch(&mut self.branch, &mut self.scratch);
+            for i in 0..WINDOW {
+                self.branch_sum[i] += self.branch[i].re * self.window[i] / FFT as f32;
+            }
+        }
         self.inverse
             .process_with_scratch(&mut self.bins, &mut self.scratch);
         for i in 0..WINDOW {
             self.sum[i] += self.bins[i].re * self.window[i] / FFT as f32;
             self.norm[i] += self.window[i].powi(2);
         }
-        let y = std::array::from_fn(|i| {
-            if self.next < 0 {
-                0.
-            } else {
-                self.sum[i] / self.norm[i]
-            }
-        });
-        for buf in [&mut self.sum, &mut self.norm] {
+        let normalize = |sum: &[f32; WINDOW]| {
+            std::array::from_fn(|i| {
+                if self.next < 0 {
+                    0.
+                } else {
+                    sum[i] / self.norm[i]
+                }
+            })
+        };
+        let y = (normalize(&self.sum), normalize(&self.branch_sum));
+        for buf in [&mut self.sum, &mut self.norm, &mut self.branch_sum] {
             buf.copy_within(HOP.., 0);
             buf[DELAY..].fill(0.);
         }
