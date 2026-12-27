@@ -22,6 +22,26 @@ name = "cdat-analysis"
 version = "0.1.0"
 
 [[package]]
+name = "cdat-cli"
+version = "0.1.0"
+dependencies = [
+ "cdat-compiler",
+ "cdat-core",
+ "cdat-profile",
+ "hound",
+]
+
+[[package]]
+name = "cdat-compiler"
+version = "0.1.0"
+dependencies = [
+ "cdat-analysis",
+ "cdat-core",
+ "cdat-profile",
+ "sha2",
+]
+
+[[package]]
 name = "cdat-core"
 version = "0.1.0"
 
@@ -85,6 +105,12 @@ dependencies = [
  "typenum",
  "version_check",
 ]
+
+[[package]]
+name = "hound"
+version = "3.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62adaabb884c94955b19907d60019f4e145d091c75345379e70d1ee696f7854f"
 
 [[package]]
 name = "libc"

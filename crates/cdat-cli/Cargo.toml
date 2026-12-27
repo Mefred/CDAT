@@ -1,0 +1,15 @@
+[package]
+name = "cdat-cli"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[dependencies]
+cdat-core = { path = "../cdat-core" }
+cdat-compiler = { path = "../cdat-compiler" }
+cdat-profile = { path = "../cdat-profile" }
+hound = "3"
+
+[[bin]]
+name="cdat"
+path="src/main.rs"
