@@ -38,3 +38,13 @@ For target T and running estimate S, clamp √((T+0.025)/(S+0.025))−1 to [−0
 For pitch-enabled 1.2 profiles, follow the applied output/input pitch ratio. A second-order Butterworth high-pass at min(160 Hz, 0.72 × target P10) runs in parallel after the shelf. Blend from dry at ratios up to 1.7 to fully filtered at 2.1 and above. Smooth by at most 0.025 per hop with sample interpolation. Hold the goal through gaps shorter than 400 ms so briefly missed voicing still receives attenuation. Longer gaps release the blend. Emergency fade releases by 0.25 per hop. Discontinuities clear the filter.
 
 This can attenuate genuine low notes, plosives and room noise during gaps. The parallel blend can introduce phase cancellation. Check the lower register, upper pitch quantiles and voiced decisions alongside residue measurements. No extra future samples are needed.
+
+## Nine-band correction in CDVP 1.3
+
+Pitch-enabled conversion uses a cascade of bells in place of the single voiced shelf. First blend the same second-order high-pass at min(160 Hz, 0.9 × target P10) at requested strength, independent of transposition. This reduces residual energy below the target register. It can also reduce genuine bass and affects unvoiced material.
+
+Every fourth hop with full budget and pitch confidence at least 0.4, analyze the last 960 output samples before the bells. Reuse the WOLA FFT plan and scratch without advancing its timeline. Apply the [profile window and band definitions](profile-format.md), ignore energy below 1e-4 and update each running sum with 0.99 times its old value plus the new power divided by √E. This estimates the shifted spectrum without feedback from the correction.
+
+For normalized target and running powers T and S, use center gain ((T+0.0002)/(S+0.0002))^0.54 limited to 0.27–1.95. Ramp the departure from unity over the first 45 updates. Limit each gain change to 0.012 per hop with linear sample interpolation. Each stage adds gain minus one times a unity-peak state-variable bandpass, with damping 0.48 and geometric band center. The fixed poles avoid coefficient changes as the speaker moves. Adjacent stages overlap, so the per-stage bounds do not limit total gain. The final limiter remains active.
+
+Blend the cascade toward requested strength by up to 0.1 per hop. After 400 ms without evidence, release by 0.025 per hop. Emergency fade releases by 0.25 per hop and reduced budgets suspend learning. Discontinuities reset tracking. The filter runs through short gaps to avoid modulating syllables and may color consonants. The processing adds no future samples. Long-term spectral matching includes the microphone and room and does not align individual vowels or recover missing harmonics.

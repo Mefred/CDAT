@@ -1,4 +1,4 @@
-//! Canonical CDVP 1.0 through 1.2 subsets. See docs/profile-format.md.
+//! Canonical CDVP 1.0 through 1.3 subsets. See docs/profile-format.md.
 use cdat_core::{MAX_VERTICES, RATE};
 use sha2::{Digest, Sha256};
 
@@ -15,6 +15,7 @@ pub struct Profile {
     pub frames: u32,
     pub pitch: [f32; 3],
     pub rms: f32,
+    pub spectrum: Option<cdat_core::Spectrum>,
     pub high_fraction: Option<f32>,
     pub vertices: Vec<Vertex>,
     pub noise: Vec<NoiseRegion>,
@@ -52,10 +53,17 @@ fn array<const N: usize>(data: &[u8]) -> [f32; N] {
 fn align(n: usize) -> usize {
     n.next_multiple_of(64)
 }
-fn layout(n: usize, regions: usize, extended: bool) -> [(usize, usize); 12] {
+fn layout(n: usize, regions: usize, minor: u8) -> [(usize, usize); 12] {
     [
         (1, 24),
-        (1, if extended { 20 } else { 16 }),
+        (
+            1,
+            match minor {
+                3 => 20 + 4 * cdat_core::VOICE_BANDS,
+                2 => 20,
+                _ => 16,
+            },
+        ),
         (1 + usize::from(regions > 0), 8),
         (n, 4),
         (n.saturating_sub(1), 8),
@@ -70,7 +78,9 @@ fn layout(n: usize, regions: usize, extended: bool) -> [(usize, usize); 12] {
 }
 impl Profile {
     pub fn minor(&self) -> u8 {
-        if self.high_fraction.is_some() {
+        if self.spectrum.is_some() {
+            3
+        } else if self.high_fraction.is_some() {
             2
         } else {
             u8::from(!self.noise.is_empty())
@@ -90,6 +100,14 @@ impl Profile {
         if let Some(x) = self.high_fraction {
             if self.frames < 500 || !(0.0..=1.).contains(&x) {
                 return Err("invalid voiced power fraction");
+            }
+        }
+        if let Some(power) = self.spectrum {
+            if self.high_fraction.is_none()
+                || !power.iter().all(|v| (0.0..=1.).contains(v))
+                || (power.iter().sum::<f32>() - 1.).abs() > 1e-5
+            {
+                return Err("invalid voiced spectrum");
             }
         }
         if self.noise.len() > 4 {
@@ -137,7 +155,7 @@ impl Profile {
             data[i..i + 4].copy_from_slice(&v.to_le_bytes());
         }
         data[40..56].copy_from_slice(&self.id);
-        for (i, (count, stride)) in layout(n, self.noise.len(), self.minor() == 2)
+        for (i, (count, stride)) in layout(n, self.noise.len(), self.minor())
             .into_iter()
             .enumerate()
         {
@@ -162,6 +180,9 @@ impl Profile {
                     data.extend(self.rms.to_le_bytes());
                     if let Some(x) = self.high_fraction {
                         data.extend(x.to_le_bytes());
+                    }
+                    if let Some(power) = self.spectrum {
+                        data.extend(floats(&power));
                     }
                 }
                 b"CHRT" => {
@@ -216,7 +237,7 @@ impl Profile {
     pub fn decode(data: &[u8]) -> Result<Self> {
         if !(832..=LIMIT).contains(&data.len())
             || &data[..6] != b"CDVP\x01\0"
-            || data[6] > 2
+            || data[6] > 3
             || data[7] != 0
         {
             return Err("invalid CDVP size or version");
@@ -232,7 +253,7 @@ impl Profile {
         }
         let mut pos = 832;
         let mut sections = [&data[..0]; 12];
-        for (i, (count, stride)) in layout(n, regions, data[6] == 2).into_iter().enumerate() {
+        for (i, (count, stride)) in layout(n, regions, data[6]).into_iter().enumerate() {
             pos = align(pos);
             sections[i] = data
                 .get(pos..pos + count * stride)
@@ -244,7 +265,8 @@ impl Profile {
             recordings: word(sections[0], 16),
             frames: word(sections[0], 20),
             pitch: array(sections[1]),
-            high_fraction: (data[6] == 2).then(|| f32::from_bits(word(sections[1], 16))),
+            spectrum: (data[6] == 3).then(|| array(&sections[1][20..])),
+            high_fraction: (data[6] >= 2).then(|| f32::from_bits(word(sections[1], 16))),
             rms: f32::from_bits(word(sections[1], 12)),
             noise: sections[8]
                 .as_chunks::<36>()
@@ -282,6 +304,7 @@ mod tests {
                 frames: 30,
                 pitch: [100., 120., 150.],
                 rms: 0.2,
+                spectrum: None,
                 high_fraction: None,
                 noise: vec![],
                 vertices: vec![

@@ -21,3 +21,8 @@ impl VoicedSplit {
         sample
     }
 }
+
+/// Voiced spectral envelope, in 46.875 Hz bins. Ignore DC and sub-pitch rumble.
+pub const VOICE_EDGES: [usize; 10] = [3, 6, 10, 15, 23, 35, 52, 78, 116, 176];
+pub const VOICE_BANDS: usize = VOICE_EDGES.len() - 1;
+pub type Spectrum = [f32; VOICE_BANDS];

@@ -78,6 +78,7 @@ fn segment_and_missing_coverage() {
         harmonics: [0.125; 8],
     };
     let p = Profile {
+        spectrum: None,
         high_fraction: None,
         id: [1; 16],
         recordings: 1,

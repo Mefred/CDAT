@@ -16,6 +16,9 @@ fn report(p: &Profile) {
     println!("CDVP 1.{}  {:02x?}", p.minor(), p.id);
     println!("{} recordings, {} oral frames", p.recordings, p.frames);
     println!("pitch p10/50/90 {:?} Hz, RMS {:.4}", p.pitch, p.rms);
+    if let Some(power) = p.spectrum {
+        println!("voiced band powers {power:.5?}");
+    }
     if let Some(x) = p.high_fraction {
         println!("voiced high-pass power fraction {x:.4}");
     }

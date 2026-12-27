@@ -12,7 +12,7 @@ target/release/cdat validate target.cdvp
 cargo test --workspace
 ```
 
-The compiler writes CDVP 1.2 with voiced spectral balance after 500 accepted oral frames. For shorter coverage it writes CDVP 1.0 for oral-only recordings and CDVP 1.1 when it detects sustained broadband turbulence. Use clean recordings with voiced speech and several sustained fricatives. A profile still requires at least one reliable voiced observation.
+The compiler writes CDVP 1.3 with a nine-band voiced spectrum after 500 accepted oral frames with usable spectral energy. Recompile the original recording to use this feature. Older CDVP 1.0–1.2 files still load. For shorter coverage it writes CDVP 1.0 for oral-only recordings and CDVP 1.1 when it detects sustained broadband turbulence. Use clean recordings with voiced speech and several sustained fricatives. A profile still requires at least one reliable voiced observation.
 
 The compiler accepts a local WAV, an M4A (AAC-LC or ALAC), or a flat directory containing both formats. It averages channels and resamples to 48 kHz. M4A decoding runs locally in Rust. No external decoder is needed. It reports rejected files and missing coverage. See the [binary specification](docs/profile-format.md). Synthetic tests exercise numerical properties. Speaker similarity and naturalness remain unverified.
 

@@ -105,3 +105,33 @@ fn voiced_extension_checks_support_and_fraction() {
         }
     }
 }
+
+#[test]
+fn spectrum_requires_valid_normalized_powers_and_coverage() {
+    let mut p = Profile::decode(REFERENCE).unwrap();
+    p.frames = 500;
+    p.spectrum = Some([1. / 9.; 9]);
+    assert!(p.encode().is_err());
+    p.high_fraction = Some(0.15);
+    for with_noise in [false, true] {
+        if with_noise {
+            p.noise.push(cdat_profile::NoiseRegion {
+                observations: 30,
+                power: [0.125; 8],
+            });
+        }
+        let data = p.encode().unwrap();
+        assert_eq!(data[6], 3);
+        assert_eq!(Profile::decode(&data).unwrap(), p);
+        let pos = u64::from_le_bytes(data[136..144].try_into().unwrap()) as usize + 20;
+        for invalid in [f32::NAN, f32::INFINITY, -0.1, 0.8] {
+            let mut bad = data.clone();
+            bad[pos..pos + 4].copy_from_slice(&invalid.to_le_bytes());
+            let end = bad.len() - 32;
+            bad[end..].fill(0);
+            let hash = Sha256::digest(&bad);
+            bad[end..].copy_from_slice(&hash);
+            assert!(Profile::decode(&bad).is_err());
+        }
+    }
+}

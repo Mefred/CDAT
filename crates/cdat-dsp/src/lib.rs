@@ -162,3 +162,21 @@ fn reconstruction() {
         assert!((x - y).abs() < 2e-6);
     }
 }
+
+impl Bank {
+    /// Analyze an independent output window without advancing the WOLA timeline.
+    pub fn voiced_power(&mut self, x: &[f32; WINDOW]) -> Spectrum {
+        self.bins.fill(C::default());
+        for ((bin, s), w) in self.bins.iter_mut().zip(x).zip(&self.window) {
+            bin.re = s * w * w;
+        }
+        self.forward
+            .process_with_scratch(&mut self.bins, &mut self.scratch);
+        std::array::from_fn(|j| {
+            self.bins[VOICE_EDGES[j]..VOICE_EDGES[j + 1]]
+                .iter()
+                .map(|b| b.norm_sqr())
+                .sum()
+        })
+    }
+}

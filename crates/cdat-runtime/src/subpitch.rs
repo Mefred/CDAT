@@ -22,13 +22,24 @@ impl Subpitch {
                 self.goal = 0.;
             }
         }
+        self.filter(block, 0.72 * p10, emergency);
+    }
+
+    /// With a measured spectrum, remove sub-fundamental energy before
+    /// estimating the correction, including gaps in source F0 tracking.
+    pub fn condition(&mut self, block: &mut Block, p10: f32, strength: f32, emergency: bool) {
+        self.goal = strength;
+        self.filter(block, 0.9 * p10, emergency);
+    }
+
+    fn filter(&mut self, block: &mut Block, cutoff: f32, emergency: bool) {
         if emergency {
             self.goal = 0.;
         }
         let step = if emergency { 0.25 } else { 0.025 };
         let next = self.mix + (self.goal - self.mix).clamp(-step, step);
         // Bilinear second-order Butterworth high-pass in integrator form.
-        let g = (std::f32::consts::PI * (0.72 * p10).min(160.) / RATE as f32).tan();
+        let g = (std::f32::consts::PI * cutoff.min(160.) / RATE as f32).tan();
         let k = std::f32::consts::SQRT_2;
         let norm = 1. / (1. + g * (g + k));
         for (i, x) in block.iter_mut().enumerate() {

@@ -1,7 +1,8 @@
 mod noise;
 use cdat_analysis::{offline, HISTORY};
-use cdat_core::{HOP, MAX_VERTICES};
+use cdat_core::{FFT, HOP, MAX_VERTICES, VOICE_BANDS, VOICE_EDGES, WINDOW};
 use cdat_profile::{Profile, Vertex};
+use rustfft::{num_complex::Complex64, FftPlanner};
 use sha2::{Digest, Sha256};
 
 #[derive(Default)]
@@ -10,6 +11,7 @@ pub struct Compiler {
     noise: noise::NoiseCorpus,
     recordings: u32,
     fractions: Vec<f64>,
+    spectrum: [f64; VOICE_BANDS],
     frames: Vec<(f64, f64, Vertex)>,
 }
 impl Compiler {
@@ -24,6 +26,13 @@ impl Compiler {
         self.recordings += 1;
         self.noise.add(x);
         let before = self.frames.len();
+        let fft = FftPlanner::new().plan_fft_forward(FFT);
+        let mut scratch = vec![Complex64::default(); fft.get_inplace_scratch_len()];
+        let window: [f64; WINDOW] = std::array::from_fn(|i| {
+            (std::f64::consts::PI * i as f64 / WINDOW as f64)
+                .sin()
+                .powi(2)
+        });
         for (i, chunk) in x.windows(HISTORY).step_by(4 * HOP).enumerate() {
             let Some(e) = offline(chunk.try_into().unwrap(), (i * 4 * HOP) as i64 + 960) else {
                 continue;
@@ -43,6 +52,24 @@ impl Compiler {
                 }
             }
             self.fractions.push((high / total.max(1e-12)).min(1.));
+            let mut bins = [Complex64::default(); FFT];
+            for ((bin, x), w) in bins.iter_mut().zip(&chunk[HISTORY - WINDOW..]).zip(&window) {
+                bin.re = x * w;
+            }
+            fft.process_with_scratch(&mut bins, &mut scratch);
+            let power: [f64; VOICE_BANDS] = std::array::from_fn(|j| {
+                bins[VOICE_EDGES[j]..VOICE_EDGES[j + 1]]
+                    .iter()
+                    .map(|b| b.norm_sqr())
+                    .sum()
+            });
+            let energy = power.iter().sum::<f64>();
+            if energy > 1e-12 {
+                // Weight by amplitude rather than power to temper loud vowels.
+                for (sum, p) in self.spectrum.iter_mut().zip(power) {
+                    *sum += p / energy.sqrt();
+                }
+            }
             let sum = e.amplitude.iter().sum::<f64>();
             self.frames.push((
                 e.pitch,
@@ -95,7 +122,11 @@ impl Compiler {
             self.fractions.sort_by(f64::total_cmp);
             self.fractions[n / 2] as f32
         });
+        let energy = self.spectrum.iter().sum::<f64>();
+        let spectrum =
+            (n >= 500 && energy > 0.).then(|| self.spectrum.map(|v| (v / energy) as f32));
         let p = Profile {
+            spectrum,
             high_fraction,
             id: self.hash.finalize()[..16].try_into().unwrap(),
             recordings: self.recordings,
@@ -124,6 +155,9 @@ fn sustained_coverage_enables_repeatable_balance() {
         compiler.finish().unwrap()
     };
     let p = compile();
+    assert_eq!(p.minor(), 3);
+    let spectrum = p.spectrum.unwrap();
+    assert!(spectrum[2] + spectrum[4] + spectrum[6] > 0.7);
     assert!((0.3..0.6).contains(&p.high_fraction.unwrap()));
     assert_eq!(p.encode().unwrap(), compile().encode().unwrap());
 }

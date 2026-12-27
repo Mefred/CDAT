@@ -5,11 +5,16 @@ mod allocation_counter;
 use allocation_counter::allocations;
 #[test]
 fn processing_does_not_allocate() {
+    check(None);
+    check(Some([1. / 9.; 9]));
+}
+fn check(spectrum: Option<cdat_core::Spectrum>) {
     let mut e = Engine::new(
         Profile {
             id: [0; 16],
             recordings: 1,
             frames: 500,
+            spectrum,
             high_fraction: Some(0.2),
             pitch: [100., 150., 220.],
             rms: 0.1,

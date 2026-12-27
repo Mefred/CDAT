@@ -1,4 +1,4 @@
-# CDVP 1.0 through 1.2
+# CDVP 1.0 through 1.3
 
 ## CDVP 1.0 oral layout
 
@@ -43,3 +43,9 @@ The reader rejects unknown versions, noncanonical section counts, unnormalized p
 Minor 2 extends BASE to one 20-byte record. The appended f32 at byte 16 is a finite voiced high-pass power fraction in [0,1]. META must report at least 500 accepted oral frames. The same directory, schema numbers, alignment, canonical checks and checksum apply. With zero noise regions use the 1.0 CHRT and NOIS layout. With one to four regions use the 1.1 layout. Earlier readers reject the new minor. Recompile the original recording to obtain the descriptor.
 
 Each accepted 40 ms window starts two cascaded 600 Hz high-pass sections at zero. In each section compute d = input − state, then add 2gd to state and emit (1−g)d, with g = tan(π/80)/(1+tan(π/80)). Divide output energy by input energy over the final 20 ms, flooring the denominator at 1e-12 and capping the fraction at one. Sort the f64 fractions and store element floor(N/2) as f32. The threshold corresponds to about five seconds of overlapping voiced evidence. It does not establish phonetic diversity.
+
+## CDVP 1.3 voiced spectrum
+
+Minor 3 extends BASE to one 56-byte record. Bytes 0–19 retain the 1.2 fields. Bytes 20–55 contain nine f32 voiced power fractions in ascending frequency order. Each must be finite in [0,1] and their sum must be within 1e-5 of one. All 1.2 coverage and optional noise rules apply. The extra fields fit in the previous alignment gap. The canonical reader verifies stride, length, padding and digest. Older readers reject minor 3.
+
+Use the final 960 samples of each accepted oral window at the compiler's 10 ms cadence. Multiply by sin²(πi/960), zero pad to 1024, then sum squared complex magnitudes over half-open bands with FFT bin edges 3, 6, 10, 15, 23, 35, 52, 78, 116, 176. Each bin spans 46.875 Hz. If summed band energy E exceeds 1e-12, add each band power divided by √E to its accumulator. This weights normalized frames by amplitude and limits the influence of loud outliers compared with power weighting. Normalize the pooled f64 powers to unit sum before casting to f32. Without usable band energy, retain version 1.2 for recordings meeting the 500-frame threshold.
