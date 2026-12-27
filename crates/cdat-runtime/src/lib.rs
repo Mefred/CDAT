@@ -39,7 +39,7 @@ impl Baseline {
 #[derive(Default)]
 pub struct Engine {
     bank: Bank,
-    history: [History; 2],
+    history: History,
     solver: Solver,
     synth: Synth,
     baseline: Baseline,
@@ -50,10 +50,10 @@ pub struct Engine {
     pub max_reduction: f32,
     pub voiced: u64,
 }
-struct History([f32; WINDOW]);
+struct History([f32; HISTORY]);
 impl Default for History {
     fn default() -> Self {
-        Self([0.; WINDOW])
+        Self([0.; HISTORY])
     }
 }
 impl Engine {
@@ -76,26 +76,21 @@ impl Engine {
         if self.strength == 0. {
             return dry;
         }
-        let [prev, current] = &mut self.history;
-        prev.0.copy_within(HOP.., 0);
-        prev.0[DELAY..].copy_from_slice(&current.0[..HOP]);
-        current.0.copy_within(HOP.., 0);
-        current.0[DELAY..].copy_from_slice(&clean);
+        let samples = &mut self.history.0;
+        samples.copy_within(HOP.., 0);
+        samples[HISTORY - HOP..].copy_from_slice(&clean);
         if start < 0 {
             return dry;
         }
         let Some(p) = &self.profile else { return dry };
-        let samples: [f32; HISTORY] =
-            std::array::from_fn(|i| self.history[i / WINDOW].0[i % WINDOW]);
-        let state = stream(&samples, start).map(|e| {
+        let state = stream(samples, start).map(|e| {
             self.voiced += 1;
             let v = self.solver.solve(p, e.formants);
             let pitch = if self.pitch {
-                self.baseline.map(
-                    e.pitch,
-                    p.pitch,
-                    e.confidence * v.confidence * self.strength,
-                )
+                let mapped = self
+                    .baseline
+                    .map(e.pitch, p.pitch, e.confidence * v.confidence);
+                e.pitch * (mapped / e.pitch).powf(self.strength)
             } else {
                 e.pitch
             };
@@ -112,4 +107,15 @@ impl Engine {
             x.clamp(-0.98, 0.98)
         })
     }
+}
+#[test]
+fn relative_mapping() {
+    let mut baseline = Baseline::default();
+    let target = [130., 160., 190.];
+    assert_eq!(baseline.map(120., target, 0.2), 120.);
+    for _ in 0..400 {
+        baseline.map(120., target, 1.);
+    }
+    let raised = baseline.map(132., target, 1.);
+    assert!((raised - 176.).abs() < 0.1);
 }

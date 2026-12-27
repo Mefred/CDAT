@@ -37,3 +37,9 @@ target/release/cdat live --profile target.cdvp
 Select devices with `--input-device "name"` and `--output-device "name"`. Both must support 48 kHz float streams. Press Ctrl-C to end. Device latency and stability have yet to be measured.
 
 Read the [implementation status](docs/implementation-status.md) before evaluating this research prototype.
+
+## Engineering notes
+
+- [Architecture](docs/architecture.md), [DSP](docs/dsp.md) and [mathematics](docs/mathematics.md)
+- [Recording protocol](docs/recording.md) and [reference profile encoder](fixtures/reference.py)
+- [Real-time scheduling](docs/realtime.md), [benchmarks](docs/benchmarks.md), [limitations](docs/limitations.md) and [research plan](docs/research.md)

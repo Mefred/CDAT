@@ -70,3 +70,24 @@ fn uniform_scale() {
     );
     assert!(dot(d, d) < 1e-10);
 }
+#[test]
+fn segment_and_missing_coverage() {
+    let vertex = |f| Vertex {
+        formants: [f, 1500., 2500.],
+        confidence: 1.,
+        harmonics: [0.125; 8],
+    };
+    let p = Profile {
+        id: [1; 16],
+        recordings: 1,
+        frames: 2,
+        pitch: [100., 130., 180.],
+        rms: 0.1,
+        vertices: vec![vertex(400.), vertex(500.)],
+    };
+    let mut s = Solver::default();
+    let v = s.solve(&p, [447.2136, 1500., 2500.]);
+    assert!((v.formants[0] - 450.).abs() < 0.1);
+    assert!(v.confidence > 0.99);
+    assert_eq!(s.solve(&p, [1000., 1100., 1300.]).confidence, 0.);
+}
