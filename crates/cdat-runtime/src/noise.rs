@@ -9,6 +9,7 @@ use cdat_profile::NoiseRegion;
 #[derive(Default)]
 pub struct Shaper {
     delta: [f32; 8],
+    bias: f32,
 }
 
 fn correction(source: [f32; 8], regions: &[NoiseRegion]) -> ([f32; 8], f32) {
@@ -62,12 +63,31 @@ impl Shaper {
             self.delta = self.delta.map(|v| v * 0.75);
             return false;
         };
+        // Estimate how much noise energy falls above 4.5 kHz within
+        // a common 3–7.5 kHz passband. Exclude higher, codec-dependent bins.
+        let total = regions.iter().map(|r| r.observations as f32).sum::<f32>();
+        let mut power = [0.; 3];
+        for r in regions {
+            for (sum, x) in power.iter_mut().zip(&r.power[2..5]) {
+                *sum += x * (r.observations as f32 / total);
+            }
+        }
+        let fraction = |p: &[f32]| (p[1] + p[2]) / p.iter().sum::<f32>().max(1e-6);
+        if strength > 0.
+            && total >= 50.
+            && confidence > 0.5
+            && source[2..5].iter().sum::<f32>() > 0.5
+            && power.iter().sum::<f32>() > 0.2
+        {
+            self.bias += 0.025 * (fraction(&power) - fraction(&source[2..5]) - self.bias);
+        }
+        let slope = self.bias.signum() * ((self.bias.abs() - 0.18) / 0.17).clamp(0., 1.);
         let (desired, coverage) = correction(source, regions);
         for (d, t) in self.delta.iter_mut().zip(desired) {
             *d += 0.25 * (t - *d);
         }
         let weight = strength * confidence * coverage;
-        if weight == 0. {
+        if strength == 0. || (weight == 0. && slope == 0.) {
             return false;
         }
         // Interpolate between band centers and taper the upper edge to unity.
@@ -81,7 +101,18 @@ impl Shaper {
                 pos - i as f32
             };
             let change = self.delta[i] + t * (next - self.delta[i]);
-            let gain = 1. + weight * masks[k].turbulence * change;
+            let f = k as f32 / 32.;
+            let taper = ((f - 1.5) * 1.5).clamp(0., 1.) * (6. - f).clamp(0., 1.);
+            let tilt = ((f - 3.25) * 1.6).clamp(-1., 1.) * slope * taper;
+            let mask = masks[k];
+            let frication = (mask.turbulence * 1.6)
+                .min(1. - mask.transient - mask.harmonic)
+                .max(0.);
+            let correction = (1. + 0.65 * tilt).powi(2) - 1.;
+            let gain = (1.
+                + weight * mask.turbulence * change
+                + strength * confidence * frication * correction)
+                .clamp(0.35, 2.5);
             bins[k] *= gain;
             bins[FFT - k] *= gain;
         }
@@ -106,5 +137,51 @@ mod tests {
             correction([0., 0., 0., 0., 0., 0., 0., 1.], &[region]).1,
             0.
         );
+    }
+}
+
+#[test]
+fn long_term_frication_needs_support_and_spares_transients() {
+    let target = NoiseRegion {
+        observations: 100,
+        power: [0., 0., 0.1, 0.45, 0.45, 0., 0., 0.],
+    };
+    let mut bins = [C::default(); FFT];
+    for i in 64..160 {
+        bins[i] = C::new(if i < 96 { 0.2 } else { 0.04 }, 0.);
+        bins[FFT - i] = bins[i].conj();
+    }
+    let mut mask = [Mask {
+        turbulence: 1.,
+        ..Mask::default()
+    }; BINS];
+    mask[144] = Mask {
+        transient: 1.,
+        ..Mask::default()
+    };
+    let mut eq = Shaper::default();
+    let mut sparse = Shaper::default();
+    let mut out = bins;
+    for _ in 0..80 {
+        out = bins;
+        eq.apply(&mut out, &mask, &[target], 1.);
+        let mut tmp = bins;
+        sparse.apply(
+            &mut tmp,
+            &mask,
+            &[NoiseRegion {
+                observations: 5,
+                ..target
+            }],
+            1.,
+        );
+    }
+    assert_eq!(sparse.bias, 0.);
+    assert!(eq.bias > 0.35);
+    assert_eq!(out[144], bins[144]);
+    assert!(out[145].re > bins[145].re && out[80].re < bins[80].re);
+    for i in 64..160 {
+        assert_eq!(out[i], out[FFT - i].conj());
+        assert!((0.349..=2.501).contains(&(out[i].re / bins[i].re)));
     }
 }

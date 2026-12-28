@@ -75,3 +75,9 @@ Every 10 ms at full budget, check that eight consecutive rendered pitch estimate
 Apply three phase-continuous state-variable bell filters centered at 2–4 times rendered pitch. Slew the tracked fundamental by at most 6 Hz per hop while engaged. Damping is 0.24. Request 1.05 times the estimated dB correction limited to −12 through +3 dB, with the existing 0.012 linear gain slew. Ramp the blend toward requested strength by up to 0.15 per hop and release by 0.25 when evidence disappears. The extra analysis consumes history only. The measured ratios include tract and recording effects and do not isolate glottal flow.
 
 For all pitch-enabled profiles, taper the requested log shift to zero between magnitudes 0.015 and 0.005 before slew limiting. This avoids slow interpolation drift on already matched, sustained vowels.
+
+## Persistent fricative balance
+
+The frame-local fricative match can prefer the nearest dark region for every fricative of a dark source speaker. Estimate a second, slower error in the fraction of 3–7.5 kHz energy above 4.5 kHz, using observation-weighted target powers. Update by 0.025 per active frame when noise confidence exceeds 0.5, at least 50 target observations exist, and this passband accounts for over half the input energy and over 20% of the target energy. Exclude higher bands from this estimate to reduce sensitivity to codec bandwidth.
+
+Ignore discrepancies up to 0.18 and ramp linearly to full correction at 0.35. Scale the signed correction with a frequency ramp centered at 4.875 kHz, tapering to zero below 2.25 and above 9 kHz. Combine it with the local adjustment using the turbulence mask, capped by the available non-harmonic, non-transient share. Bound the combined amplitude gain to 0.35–2.5 and preserve bin phase. This cannot restore missing spectral content. The observed statistics depend on the recording chain and which consonants occur.
