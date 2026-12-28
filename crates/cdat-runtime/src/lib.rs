@@ -38,6 +38,37 @@ impl Default for Baseline {
 }
 
 impl Baseline {
+    fn preview_map(&self, hz: f32, target: [f32; 3], strength: f32) -> f32 {
+        if strength <= 0.0 {
+            return hz;
+        }
+        let x = hz.ln();
+        let mut total = 0.0f32;
+        for &m in &self.mass {
+            total += m;
+        }
+        if total <= 1e-6 {
+            return (hz * (target[1] / hz.max(1.)).powf(strength)).clamp(60., 500.);
+        }
+        let [lo, mid, hi] = [0.1f32, 0.5, 0.9].map(|q| {
+            let mut left = q * total;
+            for (&m, &s) in self.mass.iter().zip(&self.sum) {
+                left -= m;
+                if left <= 0. && m > 0. {
+                    return s / m;
+                }
+            }
+            x
+        });
+        let range = if self.frames < 400 || hi - lo < 0.08 {
+            1.
+        } else {
+            ((target[2] / target[0]).ln() / (hi - lo)).clamp(0.72, 1.2)
+        };
+        let shift = (target[1].ln() + range * (x - mid) - x).clamp(-1., 1.) * strength;
+        (x + shift).exp().clamp(60., 500.)
+    }
+
     fn map(&mut self, hz: f32, target: [f32; 3], confidence: f32) -> f32 {
         if confidence < 0.4 {
             return hz;
@@ -141,6 +172,57 @@ impl Baseline {
         self.previous
     }
 }
+fn env_at(freq: f32, pitch: f32, harmonics: [f32; 8]) -> f32 {
+    if freq <= 0.0 || pitch <= 0.0 {
+        return 1e-6;
+    }
+    let h = freq / pitch; // 1-based harmonic number
+    if h < 0.8 || h > 8.2 {
+        // extrapolate with gentle tilt
+        if h < 0.8 {
+            return harmonics[0].max(1e-5);
+        }
+        let tail = harmonics[7].max(1e-5);
+        let decay = ((h - 8.0) * 0.08).exp();
+        return (tail * decay).max(1e-6);
+    }
+    let i = (h - 1.0).clamp(0.0, 7.0);
+    let i0 = i.floor() as usize;
+    let i1 = (i0 + 1).min(7);
+    let t = i - i0 as f32;
+    (harmonics[i0] * (1.0 - t) + harmonics[i1] * t).max(1e-6)
+}
+
+fn envelope_gains(
+    out: &mut [f32; 513],
+    src_pitch: f32,
+    tgt_pitch: f32,
+    src_harmonics: [f32; 8],
+    tgt_harmonics: [f32; 8],
+    confidence: f32,
+) {
+    // Cube-root compressed spectral envelope ratio, smoothed over bands.
+    // This is a lightweight structured sparse transport: local nonnegative
+    // gains with bounded support and smoothness.
+    let mut prev = 1.0f32;
+    for k in 1..513 {
+        let freq = k as f32 * RATE as f32 / FFT as f32;
+        let s = env_at(freq, src_pitch, src_harmonics).cbrt();
+        let t = env_at(freq, tgt_pitch, tgt_harmonics).cbrt();
+        let mut g = (t / s.max(1e-4)).clamp(0.6, 1.7);
+        // Limit gain far from voiced energy.
+        if freq > src_pitch * 8.5 && freq > tgt_pitch * 8.5 {
+            let roll = ((freq - src_pitch.max(tgt_pitch) * 8.5) / 800.0).clamp(0.0, 1.0);
+            g = 1.0 + (g - 1.0) * (1.0 - roll);
+        }
+        // Smooth to avoid ringing.
+        let smoothed = prev + (g - prev) * 0.35;
+        prev = smoothed;
+        out[k] = 1.0 + (smoothed - 1.0) * confidence;
+    }
+    out[0] = 1.0;
+}
+
 /// Live scheduling is external. Every tier advances the same sample timeline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Budget {
@@ -223,6 +305,7 @@ impl Engine {
         };
         let mut estimate = None;
         let mut period = None;
+        let mut spectral = [1.0f32; 513];
         let (base, eligible) = self.bank.process_pair(&clean, |start, bins, branch| {
             if budget == Budget::FadeToDry {
                 self.separator.reset();
@@ -239,7 +322,47 @@ impl Engine {
             let pitch = period.map(|e| (e.hz, e.confidence));
             let masks = self.separator.analyze(bins, pitch);
             branch.copy_from_slice(bins);
-            apply_mask(branch, &masks, |m| m.harmonic + 0.65 * m.residual);
+            // Keep most stochastic residual in the uncolored base path to avoid
+            // smearing noise through formant/pitch transport.
+            apply_mask(branch, &masks, |m| m.harmonic + 0.25 * m.residual);
+
+            // Structured spectral envelope transport (sparse local gain in freq domain).
+            // Uses source/target harmonic envelopes in cube-root domain with bounded
+            // local support to move timbre without disturbing phase or transients.
+            if let Some(e) = estimate {
+                let conf = (e.confidence * self.strength).clamp(0., 1.);
+                if conf > 0.01 {
+                    let v = self.solver.peek(p, e.formants);
+                    // Use vertex confidence softly; far formants still get some transport.
+                    let vconf = (conf * (0.25 + 0.75 * v.confidence)).clamp(0., 1.);
+                    let src_pitch = e.pitch.max(60.);
+                    let tgt_pitch = if self.pitch {
+                        self.baseline
+                            .preview_map(src_pitch, p.pitch, self.strength)
+                            .max(60.)
+                    } else {
+                        src_pitch
+                    };
+                    envelope_gains(
+                        &mut spectral,
+                        src_pitch,
+                        tgt_pitch,
+                        e.amplitude,
+                        v.harmonics,
+                        vconf,
+                    );
+                    for k in 1..513 {
+                        let m = masks[k];
+                        let hweight = (m.harmonic / (m.harmonic + m.residual + 1e-6)).clamp(0., 1.);
+                        let g = 1.0 + (spectral[k] - 1.0) * hweight;
+                        branch[k] *= g;
+                        if k != cdat_core::FFT / 2 {
+                            branch[cdat_core::FFT - k] *= g;
+                        }
+                    }
+                }
+            }
+
             let periodic = period.map_or(0., |e| e.confidence);
             if self
                 .noise

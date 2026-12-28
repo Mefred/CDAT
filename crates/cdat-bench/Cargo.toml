@@ -5,5 +5,9 @@ edition = "2021"
 license = "Apache-2.0"
 
 [dependencies]
+cdat-analysis = { path = "../cdat-analysis" }
+cdat-compiler = { path = "../cdat-compiler" }
 cdat-core = { path = "../cdat-core" }
+cdat-profile = { path = "../cdat-profile" }
 cdat-runtime = { path = "../cdat-runtime" }
+rustfft = "6"

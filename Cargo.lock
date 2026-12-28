@@ -126,8 +126,12 @@ dependencies = [
 name = "cdat-bench"
 version = "0.1.0"
 dependencies = [
+ "cdat-analysis",
+ "cdat-compiler",
  "cdat-core",
+ "cdat-profile",
  "cdat-runtime",
+ "rustfft",
 ]
 
 [[package]]

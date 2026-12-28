@@ -85,8 +85,8 @@ impl Timbre {
         let total = self.power.iter().sum::<f32>();
         for ((gain, p), t) in self.goal.iter_mut().zip(self.power).zip(target) {
             let ratio = (t + 0.0002) / (p / total + 0.0002);
-            let exponent = if ratio > 1. { 0.54 } else { 0.72 };
-            let correction = ratio.powf(exponent).clamp(0.18, 1.95) - 1.;
+            let exponent = if ratio > 1. { 0.45 } else { 0.72 };
+            let correction = ratio.powf(exponent).clamp(0.35, 1.65) - 1.;
             *gain = correction * (self.updates as f32 / 45.).min(1.);
         }
     }

@@ -29,13 +29,15 @@ fn response(formants: [f32; 3]) -> Kernel {
     r.map(|x| x / norm)
 }
 fn project(d: &mut Kernel) {
-    if d.iter().map(|x| x.abs()).sum::<f32>() <= 2. {
+    // Limit total gain while allowing enough freedom for formant movement.
+    let limit = 1.35;
+    if d.iter().map(|x| x.abs()).sum::<f32>() <= limit {
         return;
     }
     let (mut lo, mut hi) = (0., d.iter().copied().map(f32::abs).fold(0., f32::max));
     for _ in 0..20 {
         let mid = (lo + hi) * 0.5;
-        if d.iter().map(|x| (x.abs() - mid).max(0.)).sum::<f32>() > 1.99999 {
+        if d.iter().map(|x| (x.abs() - mid).max(0.)).sum::<f32>() > limit - 0.00001 {
             lo = mid
         } else {
             hi = mid
@@ -47,6 +49,17 @@ fn project(d: &mut Kernel) {
 }
 impl Filter {
     fn fit(&self, source: [f32; 3], target: [f32; 3]) -> Kernel {
+        // Near-identity: avoid injecting gain from response-model mismatch.
+        let rel = source
+            .iter()
+            .zip(target)
+            .map(|(a, b)| ((a - b) / b).abs())
+            .fold(0.0f32, f32::max);
+        if rel < 0.02 {
+            let mut id = [0.; TAPS];
+            id[0] = 1.;
+            return id;
+        }
         let s = response(source);
         let t = response(target);
         let cost = |d: &Kernel, grad: &mut Kernel| {

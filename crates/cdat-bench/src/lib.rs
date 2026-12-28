@@ -1,3 +1,4 @@
+pub mod eval;
 use cdat_core::*;
 use cdat_runtime::Engine;
 use std::time::Instant;

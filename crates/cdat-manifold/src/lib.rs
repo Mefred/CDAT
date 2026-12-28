@@ -20,6 +20,43 @@ pub struct Solver {
     motion: Point,
 }
 impl Solver {
+    /// Predict target vertex without mutating temporal state.
+    pub fn peek(&self, p: &Profile, source: Point) -> Vertex {
+        let x = invariant(source);
+        let prev = self.previous.unwrap_or(x);
+        let forecast = sub(prev, self.motion.map(|v| -v));
+        let mut best = f32::INFINITY;
+        let mut result = p.vertices[0];
+        for (i, a) in p.vertices.iter().enumerate() {
+            let b = p.vertices.get(i + 1).unwrap_or(a);
+            let z = invariant(a.formants);
+            let d = sub(invariant(b.formants), z);
+            let distance = dot(d, d);
+            let t = if distance > 0.12 {
+                0.
+            } else {
+                ((dot(sub(x, z), d)
+                    + 0.15 * dot(sub(prev, z), d)
+                    + 0.05 * dot(sub(forecast, z), d))
+                    / (1.2 * distance + 1e-9))
+                    .clamp(0., 1.)
+            };
+            let q = mix(z, invariant(b.formants), t);
+            let sq = |v| dot(sub(q, v), sub(q, v));
+            let loss = sq(x) + 0.15 * sq(prev) + 0.05 * sq(forecast);
+            if loss < best {
+                best = loss;
+                result = Vertex {
+                    formants: mix(a.formants, b.formants, t),
+                    harmonics: mix(a.harmonics, b.harmonics, t),
+                    confidence: (a.confidence + t * (b.confidence - a.confidence))
+                        * (1. - sq(x) / 0.25).clamp(0., 1.),
+                };
+            }
+        }
+        result
+    }
+
     /// Search the canonical F1 chain. The objective on each edge is quadratic.
     pub fn solve(&mut self, p: &Profile, source: Point) -> Vertex {
         let x = invariant(source);
@@ -50,7 +87,7 @@ impl Solver {
                     formants: mix(a.formants, b.formants, t),
                     harmonics: mix(a.harmonics, b.harmonics, t),
                     confidence: (a.confidence + t * (b.confidence - a.confidence))
-                        * (1. - sq(x) / 0.09).clamp(0., 1.),
+                        * (1. - sq(x) / 0.25).clamp(0., 1.),
                 };
             }
         }
