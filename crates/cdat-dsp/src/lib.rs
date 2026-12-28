@@ -165,13 +165,20 @@ fn reconstruction() {
 
 impl Bank {
     /// Analyze an independent output window without advancing the WOLA timeline.
-    pub fn voiced_power(&mut self, x: &[f32; WINDOW]) -> Spectrum {
+    fn analyze_output(&mut self, x: &[f32; WINDOW]) {
         self.bins.fill(C::default());
         for ((bin, s), w) in self.bins.iter_mut().zip(x).zip(&self.window) {
             bin.re = s * w * w;
         }
         self.forward
             .process_with_scratch(&mut self.bins, &mut self.scratch);
+    }
+    pub fn vowel(&mut self, x: &[f32; WINDOW]) -> Option<Envelope> {
+        self.analyze_output(x);
+        vowel_envelope(&std::array::from_fn(|k| self.bins[k].norm_sqr() as f64))
+    }
+    pub fn voiced_power(&mut self, x: &[f32; WINDOW]) -> Spectrum {
+        self.analyze_output(x);
         std::array::from_fn(|j| {
             self.bins[VOICE_EDGES[j]..VOICE_EDGES[j + 1]]
                 .iter()

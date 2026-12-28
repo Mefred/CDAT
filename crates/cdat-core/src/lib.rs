@@ -26,3 +26,40 @@ impl VoicedSplit {
 pub const VOICE_EDGES: [usize; 10] = [3, 6, 10, 15, 23, 35, 52, 78, 116, 176];
 pub const VOICE_BANDS: usize = VOICE_EDGES.len() - 1;
 pub type Spectrum = [f32; VOICE_BANDS];
+
+/// Triangular envelope bands spaced 375 Hz apart. Both profile compilation
+/// and output analysis use the same window, energy reference and vowel gate.
+pub const DETAIL: usize = 20;
+pub type Envelope = [f32; DETAIL];
+pub fn vowel_envelope(power: &[f64; 176]) -> Option<Envelope> {
+    let energy = power[3..].iter().sum::<f64>();
+    if energy < 1e-6 || power[3..18].iter().sum::<f64>() < 0.6 * energy {
+        return None;
+    }
+    Some(std::array::from_fn(|i| {
+        let center = 8 * (i + 1);
+        let area = (center - 7..=center + 7)
+            .map(|k| {
+                if k < 3 {
+                    0.
+                } else {
+                    power[k] * (1. - k.abs_diff(center) as f64 / 8.)
+                }
+            })
+            .sum::<f64>();
+        (10. * (area / energy).clamp(1e-8, 1.).log10()) as f32
+    }))
+}
+
+#[test]
+fn vowel_bands_are_level_invariant_and_ignore_rumble_and_frication() {
+    let mut power = [0.; 176];
+    assert!(vowel_envelope(&power).is_none());
+    power[120] = 1.;
+    assert!(vowel_envelope(&power).is_none());
+    power[8] = 3.;
+    let a = vowel_envelope(&power).unwrap();
+    assert!((a[14] + 6.0206).abs() < 0.001);
+    power[0] = 5000.;
+    assert_eq!(Some(a), vowel_envelope(&power.map(|x| x * 0.02)));
+}

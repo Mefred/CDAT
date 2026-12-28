@@ -4,6 +4,7 @@ mod noise;
 mod subpitch;
 mod timbre;
 mod tract;
+mod vowels;
 use cdat_analysis::{observe, Period, HISTORY};
 use cdat_core::*;
 use cdat_dsp::{
@@ -225,6 +226,7 @@ pub struct Engine {
     subpitch: subpitch::Subpitch,
     harmonics: harmonics::Harmonics,
     timbre: timbre::Timbre,
+    vowels: vowels::Matcher,
     baseline: Baseline,
     profile: Option<Profile>,
     strength: f32,
@@ -268,6 +270,7 @@ impl Engine {
         self.subpitch = subpitch::Subpitch::default();
         self.harmonics = harmonics::Harmonics::default();
         self.timbre = timbre::Timbre::default();
+        self.vowels = vowels::Matcher::default();
         self.baseline.reset_track();
     }
     pub fn process(&mut self, input: &Block) -> Block {
@@ -419,6 +422,16 @@ impl Engine {
                 rendered_pitch,
                 balance,
                 p.pitch[1],
+                self.strength,
+                budget,
+            );
+        }
+        if let Some(v) = p.vowels.as_ref().filter(|_| self.pitch) {
+            self.vowels.apply(
+                &mut self.bank,
+                &mut output,
+                v,
+                rendered_pitch.is_some(),
                 self.strength,
                 budget,
             );
@@ -578,6 +591,7 @@ fn loud_input_reserves_headroom_and_emergency_releases_it() {
             rms: 0.1,
             high_fraction: Some(0.2),
             spectrum: Some([1. / 9.; 9]),
+            vowels: None,
             harmonic_db: None,
             upper_formants: None,
             noise: vec![],

@@ -197,3 +197,43 @@ fn conditional_harmonics_validate_coverage_and_fall_back() {
         assert!(Profile::decode(&bytes).is_err());
     }
 }
+
+#[test]
+fn vowel_statistics_require_coverage_and_bounded_finite_moments() {
+    let mut p = Profile::decode(REFERENCE).unwrap();
+    p.frames = 2000;
+    p.high_fraction = Some(0.2);
+    p.spectrum = Some([1. / 9.; 9]);
+    p.upper_formants = Some([1750., 2875.]);
+    p.vowels = Some(cdat_profile::VowelStats {
+        count: 1000,
+        mean: [-30.; cdat_core::DETAIL],
+        deviation: [10.; cdat_core::DETAIL],
+    });
+    assert!(p.encode().is_err());
+    p.harmonic_db = Some(cdat_profile::HarmonicBalance {
+        levels: [[-10.; 3]; 4],
+        counts: [300, 1400, 300],
+    });
+    let data = p.encode().unwrap();
+    assert_eq!(data[6], 6);
+    assert_eq!(Profile::decode(&data).unwrap(), p);
+    assert!(data.len() <= cdat_profile::LIMIT);
+    for (offset, value) in [
+        (124, 999),
+        (124, 2001),
+        (128, 0.1f32.to_bits()),
+        (204, f32::NAN.to_bits()),
+        (208, (-1f32).to_bits()),
+        (284, 41f32.to_bits()),
+    ] {
+        let mut bytes = data.clone();
+        let base = u64::from_le_bytes(bytes[136..144].try_into().unwrap()) as usize;
+        bytes[base + offset..base + offset + 4].copy_from_slice(&value.to_le_bytes());
+        let end = bytes.len() - 32;
+        bytes[end..].fill(0);
+        let hash = Sha256::digest(&bytes);
+        bytes[end..].copy_from_slice(&hash);
+        assert!(Profile::decode(&bytes).is_err());
+    }
+}

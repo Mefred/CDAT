@@ -23,10 +23,13 @@ impl Bell {
         self.filter(block, gain, k);
     }
     pub(super) fn filter(&mut self, block: &mut Block, goal: f32, k: f32) {
+        self.slew(block, goal, k, 0.012);
+    }
+    pub(super) fn slew(&mut self, block: &mut Block, goal: f32, k: f32, limit: f32) {
         let g = self.g;
         // Trapezoidal state-variable bandpass with unity center response.
         let norm = 1. / (1. + g * (g + k));
-        let change = (goal - self.gain).clamp(-0.012, 0.012);
+        let change = (goal - self.gain).clamp(-limit, limit);
         for (i, x) in block.iter_mut().enumerate() {
             let high = (*x - (k + g) * self.band - self.low) * norm;
             let band = self.band + g * high;

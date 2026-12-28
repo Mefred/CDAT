@@ -10,6 +10,9 @@ pub struct Compiler {
     hash: Sha256,
     noise: noise::NoiseCorpus,
     recordings: u32,
+    vowels: u32,
+    mean: [f64; cdat_core::DETAIL],
+    m2: [f64; cdat_core::DETAIL],
     fractions: Vec<f64>,
     spectrum: [f64; VOICE_BANDS],
     frames: Vec<(f64, f64, Vertex)>,
@@ -57,6 +60,16 @@ impl Compiler {
                 bin.re = x * w;
             }
             fft.process_with_scratch(&mut bins, &mut scratch);
+            if let Some(db) =
+                cdat_core::vowel_envelope(&std::array::from_fn(|i| bins[i].norm_sqr()))
+            {
+                self.vowels += 1;
+                for (j, x) in db.into_iter().enumerate() {
+                    let delta = x as f64 - self.mean[j];
+                    self.mean[j] += delta / self.vowels as f64;
+                    self.m2[j] += delta * (x as f64 - self.mean[j]);
+                }
+            }
             let power: [f64; VOICE_BANDS] = std::array::from_fn(|j| {
                 bins[VOICE_EDGES[j]..VOICE_EDGES[j + 1]]
                     .iter()
@@ -157,7 +170,14 @@ impl Compiler {
                 counts,
             }
         });
+        let vowels =
+            (harmonic_db.is_some() && self.vowels >= 1000).then(|| cdat_profile::VowelStats {
+                count: self.vowels,
+                mean: self.mean.map(|x| x as f32),
+                deviation: self.m2.map(|x| (x / self.vowels as f64).sqrt() as f32),
+            });
         let p = Profile {
+            vowels,
             harmonic_db,
             upper_formants,
             spectrum,

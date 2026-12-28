@@ -16,6 +16,12 @@ fn report(p: &Profile) {
     println!("CDVP 1.{}  {:02x?}", p.minor(), p.id);
     println!("{} recordings, {} oral frames", p.recordings, p.frames);
     println!("pitch p10/50/90 {:?} Hz, RMS {:.4}", p.pitch, p.rms);
+    if let Some(v) = &p.vowels {
+        println!(
+            "{} vowel envelopes, mean {:.1?} dB, deviation {:.1?} dB",
+            v.count, v.mean, v.deviation
+        );
+    }
     if let Some(db) = p.harmonic_db {
         println!("median H2/H3/H4 relative to H1 {db:.2?} dB");
     }

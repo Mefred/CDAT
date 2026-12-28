@@ -1,4 +1,4 @@
-# CDVP 1.0 through 1.5
+# CDVP 1.0 through 1.6
 
 ## CDVP 1.0 oral layout
 
@@ -61,3 +61,11 @@ Require at least 1,000 accepted frames, finite F2 in 500–3500 Hz and F3 in 130
 Minor 5 requires the 1.4 fields and 2,000 or more accepted oral frames. BASE grows to 124 bytes. Offsets 64, 76, 88 and 100 hold three little-endian f32 levels each. Each triple gives H2, H3 and H4 relative to H1 in dB, first globally, then for low, middle and high register. The register boundaries are 0.90 and 1.15 times the target median pitch. Equality belongs to the middle. Each ratio uses the frame's normalized harmonic proportions with H1 floored at 1e-6. Take the upper median of each ratio independently, convert with 20 log10 and clamp to −60 through +30 dB. For empty groups copy the global estimate. The last three u32 values (112, 116 and 120) are group counts, which must sum to the total accepted count. All levels must be finite and in range.
 
 The reader preserves older canonical encodings. Recompile recordings to enable this feature. Previous readers will reject the new minor version.
+
+## CDVP 1.6 vowel spectral statistics
+
+Minor 6 requires all 1.5 fields. BASE occupies 288 bytes. At offset 124 a little-endian u32 gives the number of supported frames (1,000 through the META frame count). At offsets 128 and 208 respectively, 20 little-endian f32 values give per-band means (−80 to 0 dB) and population standard deviations (0 to 40 dB). Both arrays must be finite. Older versions leave these statistics absent and skip the additional filter stage.
+
+Use the 1.3 Hann-windowed power bins on accepted oral frames. Sum bins 3 through 175 inclusive. Keep frames with total power at least 1e−6 and at least 60% of it in bins 3 through 17. This favors vowel-like spectra without classifying phonemes. Each triangular band peaks at bin 8j for j = 1 through 20, falling linearly to zero eight bins to either side. Exclude bins below 3. Divide each weighted sum by total power, floor at 1e−8 and take 10 log10. Accumulate each coordinate with Welford's update over all supported frames.
+
+The live matcher estimates the same statistics after pitch, tract and harmonic changes. It updates every 5 ms during voiced support with a running mean and variance, then exponentially discounts history after 300 observations. It regularizes both variances by 9 dB², bounds the standard deviation ratio to 0.70–1.55, and ramps in the correction over 150 observations. Overlapping filters approximate a partial shift in mean and contrast with per-band requests limited to −7 to +4 dB. The trailing 20 ms window requires no future samples. This is a causal approximation to marginal distribution matching. Cross-band dependencies and phoneme correspondence remain unmodeled.

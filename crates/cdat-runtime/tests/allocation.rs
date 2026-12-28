@@ -15,6 +15,11 @@ fn check(spectrum: Option<cdat_core::Spectrum>, upper_formants: Option<[f32; 2]>
             id: [0; 16],
             recordings: 1,
             frames: if upper_formants.is_some() { 2000 } else { 500 },
+            vowels: upper_formants.map(|_| cdat_profile::VowelStats {
+                count: 1500,
+                mean: [-25.; cdat_core::DETAIL],
+                deviation: [7.; cdat_core::DETAIL],
+            }),
             harmonic_db: upper_formants.map(|_| cdat_profile::HarmonicBalance {
                 levels: [[-6., -18., -20.]; 4],
                 counts: [0, 2000, 0],

@@ -1,4 +1,4 @@
-//! Canonical CDVP 1.0 through 1.5 subsets. See docs/profile-format.md.
+//! Canonical CDVP 1.0 through 1.6 subsets. See docs/profile-format.md.
 use cdat_core::{MAX_VERTICES, RATE};
 use sha2::{Digest, Sha256};
 
@@ -33,7 +33,14 @@ impl HarmonicBalance {
     }
 }
 #[derive(Debug, Clone, PartialEq)]
+pub struct VowelStats {
+    pub count: u32,
+    pub mean: cdat_core::Envelope,
+    pub deviation: cdat_core::Envelope,
+}
+#[derive(Debug, Clone, PartialEq)]
 pub struct Profile {
+    pub vowels: Option<VowelStats>,
     pub id: [u8; 16],
     pub recordings: u32,
     pub frames: u32,
@@ -85,6 +92,7 @@ fn layout(n: usize, regions: usize, minor: u8) -> [(usize, usize); 12] {
         (
             1,
             match minor {
+                6 => 128 + 8 * cdat_core::DETAIL,
                 5 => 124,
                 4 => 28 + 4 * cdat_core::VOICE_BANDS,
                 3 => 20 + 4 * cdat_core::VOICE_BANDS,
@@ -106,7 +114,9 @@ fn layout(n: usize, regions: usize, minor: u8) -> [(usize, usize); 12] {
 }
 impl Profile {
     pub fn minor(&self) -> u8 {
-        if self.harmonic_db.is_some() {
+        if self.vowels.is_some() {
+            6
+        } else if self.harmonic_db.is_some() {
             5
         } else if self.upper_formants.is_some() {
             4
@@ -140,6 +150,15 @@ impl Profile {
                 || (power.iter().sum::<f32>() - 1.).abs() > 1e-5
             {
                 return Err("invalid voiced spectrum");
+            }
+        }
+        if let Some(v) = &self.vowels {
+            if self.harmonic_db.is_none()
+                || !(1000..=self.frames).contains(&v.count)
+                || !v.mean.iter().all(|x| (-80.0..=0.).contains(x))
+                || !v.deviation.iter().all(|x| (0.0..=40.).contains(x))
+            {
+                return Err("invalid vowel statistics");
             }
         }
         if let Some(db) = self.harmonic_db {
@@ -250,6 +269,11 @@ impl Profile {
                             data.extend(count.to_le_bytes());
                         }
                     }
+                    if let Some(v) = &self.vowels {
+                        data.extend(v.count.to_le_bytes());
+                        data.extend(floats(&v.mean));
+                        data.extend(floats(&v.deviation));
+                    }
                 }
                 b"CHRT" => {
                     data.extend([1, 0, 0, 0, 3, 0, 0, 0]);
@@ -303,7 +327,7 @@ impl Profile {
     pub fn decode(data: &[u8]) -> Result<Self> {
         if !(832..=LIMIT).contains(&data.len())
             || &data[..6] != b"CDVP\x01\0"
-            || data[6] > 5
+            || data[6] > 6
             || data[7] != 0
         {
             return Err("invalid CDVP size or version");
@@ -331,7 +355,12 @@ impl Profile {
             recordings: word(sections[0], 16),
             frames: word(sections[0], 20),
             pitch: array(sections[1]),
-            harmonic_db: (data[6] == 5).then(|| HarmonicBalance {
+            vowels: (data[6] >= 6).then(|| VowelStats {
+                count: word(sections[1], 124),
+                mean: array(&sections[1][128..]),
+                deviation: array(&sections[1][128 + 4 * cdat_core::DETAIL..]),
+            }),
+            harmonic_db: (data[6] >= 5).then(|| HarmonicBalance {
                 levels: std::array::from_fn(|i| array(&sections[1][64 + i * 12..])),
                 counts: std::array::from_fn(|i| word(sections[1], 112 + 4 * i)),
             }),
@@ -375,6 +404,7 @@ mod tests {
                 frames: 30,
                 pitch: [100., 120., 150.],
                 rms: 0.2,
+                vowels: None,
                 harmonic_db: None,
                 upper_formants: None,
                 spectrum: None,
