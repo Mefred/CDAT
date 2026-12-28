@@ -25,6 +25,12 @@ pub fn process(engine: &mut Engine, input: &[f64], benchmark: bool) -> Vec<f32> 
         run(&[0.; HOP]);
     }
     if benchmark {
+        let mean = times.iter().sum::<u128>() as f64 / times.len() as f64 / 1000.;
+        println!(
+            "mean {mean:.2} us/hop, processing RTF {:.4}, algorithmic delay {:.2} ms",
+            mean * RATE as f64 / (HOP as f64 * 1e6),
+            1000. * DELAY as f64 / RATE as f64
+        );
         times.sort_unstable();
         let us = [500, 950, 990, 999, 1000]
             .map(|q| times[(q * times.len()).div_ceil(1000) - 1] as f64 / 1000.);

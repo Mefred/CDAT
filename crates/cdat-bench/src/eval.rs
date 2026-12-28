@@ -48,16 +48,14 @@ fn hann(n: usize) -> Vec<f64> {
         .collect()
 }
 
-fn log_mag_spectrum(frame: &[f64], window: &[f64]) -> Vec<f64> {
-    let n = frame.len();
-    let mut bins = vec![rustfft::num_complex::Complex64::default(); n];
-    for (i, b) in bins.iter_mut().enumerate() {
-        b.re = frame[i] * window[i];
-    }
-    let mut planner = rustfft::FftPlanner::new();
-    let fft = planner.plan_fft_forward(n);
+fn log_mag_spectrum(frame: &[f64], window: &[f64], fft: &dyn rustfft::Fft<f64>) -> Vec<f64> {
+    let mut bins: Vec<_> = frame
+        .iter()
+        .zip(window)
+        .map(|(s, w)| rustfft::num_complex::Complex64::new(s * w, 0.))
+        .collect();
     fft.process(&mut bins);
-    bins[..n / 2 + 1]
+    bins[..frame.len() / 2 + 1]
         .iter()
         .map(|c| (c.norm_sqr() + 1e-12).ln())
         .collect()
@@ -117,9 +115,9 @@ fn harmonic_mags(samples: &[f64], f0: f64) -> Vec<f64> {
     mags
 }
 
-fn harmonic_corr(a: &[f64], b: &[f64], f0: f64) -> f64 {
+fn harmonic_corr(a: &[f64], b: &[f64], f0: f64, measured: f64) -> f64 {
     let ha = harmonic_mags(a, f0);
-    let hb = harmonic_mags(b, f0);
+    let hb = harmonic_mags(b, measured);
     let ma = ha.iter().sum::<f64>() / ha.len() as f64;
     let mb = hb.iter().sum::<f64>() / hb.len() as f64;
     let mut num = 0.0;
@@ -138,14 +136,22 @@ fn harmonic_corr(a: &[f64], b: &[f64], f0: f64) -> f64 {
     num / (da.sqrt() * db.sqrt())
 }
 
-fn spectral_lsd(a: &[f64], b: &[f64]) -> f64 {
-    let n = WINDOW.min(a.len()).min(b.len());
-    let w = hann(n);
-    let sa = &a[a.len().saturating_sub(n) / 2..][..n];
-    let sb = &b[b.len().saturating_sub(n) / 2..][..n];
-    let la = log_mag_spectrum(sa, &w);
-    let lb = log_mag_spectrum(sb, &w);
-    lsd(&la, &lb)
+fn scores(a: &[f64], b: &[f64], reference: f64, measured: f64) -> (f64, f64) {
+    let w = hann(WINDOW);
+    let fft = rustfft::FftPlanner::new().plan_fft_forward(WINDOW);
+    let mut total = 0.;
+    let mut corr = 0.;
+    let mut n = 0.;
+    for (x, y) in a.windows(WINDOW).zip(b.windows(WINDOW)).step_by(WINDOW) {
+        let distance = lsd(
+            &log_mag_spectrum(x, &w, fft.as_ref()),
+            &log_mag_spectrum(y, &w, fft.as_ref()),
+        );
+        total += distance * distance;
+        corr += harmonic_corr(x, y, reference, measured);
+        n += 1.;
+    }
+    ((total / n).sqrt(), corr / n)
 }
 
 fn rms(x: &[f64]) -> f64 {
@@ -164,7 +170,7 @@ pub fn run_synthetic() -> Vec<Metrics> {
     eprintln!(
         "profile pitch {:?} formants {:?}",
         profile.pitch,
-        profile.vertices.get(0).map(|v| v.formants)
+        profile.vertices.first().map(|v| v.formants)
     );
 
     {
@@ -173,12 +179,13 @@ pub fn run_synthetic() -> Vec<Metrics> {
         let y64: Vec<f64> = y.iter().map(|&v| v as f64).collect();
         let f0 = mean_f0(&y64);
         let src_f0 = mean_f0(&source);
+        let (spec_lsd_db, harmonic_corr) = scores(&source, &y64, src_f0, f0);
         out.push(Metrics {
             name: "identity_bypass".into(),
             f0_hz: f0,
             f0_err_hz: (f0 - src_f0).abs(),
-            spec_lsd_db: spectral_lsd(&source, &y64),
-            harmonic_corr: harmonic_corr(&source, &y64, src_f0.max(1.0)),
+            spec_lsd_db,
+            harmonic_corr,
             rms: rms(&y64),
         });
     }
@@ -188,13 +195,13 @@ pub fn run_synthetic() -> Vec<Metrics> {
         let y = crate::process(&mut engine, &source, false);
         let y64: Vec<f64> = y.iter().map(|&v| v as f64).collect();
         let f0 = mean_f0(&y64);
-        let target_f0 = mean_f0(&target);
+        let (spec_lsd_db, harmonic_corr) = scores(&target, &y64, 170., f0);
         out.push(Metrics {
             name: "convert_to_target".into(),
             f0_hz: f0,
-            f0_err_hz: (f0 - 170.0).abs().min((f0 - target_f0).abs()),
-            spec_lsd_db: spectral_lsd(&target, &y64),
-            harmonic_corr: harmonic_corr(&target, &y64, target_f0.max(1.0)),
+            f0_err_hz: (f0 - 170.0).abs(),
+            spec_lsd_db,
+            harmonic_corr,
             rms: rms(&y64),
         });
     }
@@ -205,12 +212,13 @@ pub fn run_synthetic() -> Vec<Metrics> {
         let y64: Vec<f64> = y.iter().map(|&v| v as f64).collect();
         let f0 = mean_f0(&y64);
         let src_f0 = mean_f0(&source);
+        let (spec_lsd_db, harmonic_corr) = scores(&target, &y64, 170., f0);
         out.push(Metrics {
             name: "convert_no_pitch".into(),
             f0_hz: f0,
             f0_err_hz: (f0 - src_f0).abs(),
-            spec_lsd_db: spectral_lsd(&target, &y64),
-            harmonic_corr: harmonic_corr(&target, &y64, src_f0.max(1.0)),
+            spec_lsd_db,
+            harmonic_corr,
             rms: rms(&y64),
         });
     }
@@ -221,12 +229,13 @@ pub fn run_synthetic() -> Vec<Metrics> {
         let y64: Vec<f64> = y.iter().map(|&v| v as f64).collect();
         let f0 = mean_f0(&y64);
         let target_f0 = mean_f0(&target);
+        let (spec_lsd_db, harmonic_corr) = scores(&target, &y64, 170., f0);
         out.push(Metrics {
             name: "self_convert".into(),
             f0_hz: f0,
             f0_err_hz: (f0 - target_f0).abs(),
-            spec_lsd_db: spectral_lsd(&target, &y64),
-            harmonic_corr: harmonic_corr(&target, &y64, target_f0.max(1.0)),
+            spec_lsd_db,
+            harmonic_corr,
             rms: rms(&y64),
         });
     }
@@ -237,12 +246,13 @@ pub fn run_synthetic() -> Vec<Metrics> {
         let y64: Vec<f64> = y.iter().map(|&v| v as f64).collect();
         let f0 = mean_f0(&y64);
         let target_f0 = mean_f0(&target);
+        let (spec_lsd_db, harmonic_corr) = scores(&target, &y64, 170., f0);
         out.push(Metrics {
             name: "self_convert_no_pitch".into(),
             f0_hz: f0,
             f0_err_hz: (f0 - target_f0).abs(),
-            spec_lsd_db: spectral_lsd(&target, &y64),
-            harmonic_corr: harmonic_corr(&target, &y64, target_f0.max(1.0)),
+            spec_lsd_db,
+            harmonic_corr,
             rms: rms(&y64),
         });
     }
@@ -253,16 +263,34 @@ pub fn run_synthetic() -> Vec<Metrics> {
         let y64: Vec<f64> = y.iter().map(|&v| v as f64).collect();
         let f0 = mean_f0(&y64);
         let src_f0 = mean_f0(&source);
+        let (spec_lsd_db, harmonic_corr) = scores(&source, &y64, src_f0, f0);
         out.push(Metrics {
             name: "strength_zero".into(),
             f0_hz: f0,
             f0_err_hz: (f0 - src_f0).abs(),
-            spec_lsd_db: spectral_lsd(&source, &y64),
-            harmonic_corr: harmonic_corr(&source, &y64, src_f0.max(1.0)),
+            spec_lsd_db,
+            harmonic_corr,
             rms: rms(&y64),
         });
     }
 
+    // Exact counterfactuals from the generator, using the same noise sequence.
+    for (name, hz, formants) in [
+        ("oracle_pitch_only", 170., [700., 1200., 2600.]),
+        ("oracle_formants_only", 120., [500., 1500., 2500.]),
+        ("oracle_both", 170., [500., 1500., 2500.]),
+    ] {
+        let y = synth_vowel(hz, formants, n, 0.0005);
+        let (spec_lsd_db, harmonic_corr) = scores(&target, &y, 170., hz);
+        out.push(Metrics {
+            name: name.into(),
+            f0_hz: hz,
+            f0_err_hz: (hz - 170.).abs(),
+            spec_lsd_db,
+            harmonic_corr,
+            rms: rms(&y),
+        });
+    }
     out
 }
 
@@ -287,23 +315,29 @@ pub fn run_acid_report() {
     let y = crate::process(&mut engine, &source, false);
     let y64: Vec<f64> = y.iter().map(|&v| v as f64).collect();
 
-    let a_src = cdat_analysis::acid::measure(&source);
-    let a_tgt = cdat_analysis::acid::measure(&target);
-    let a_out = cdat_analysis::acid::measure(&y64);
-    let d_out_tgt = cdat_analysis::acid::distance(a_out, a_tgt);
-    let d_out_src = cdat_analysis::acid::distance(a_out, a_src);
-    let d_src_tgt = cdat_analysis::acid::distance(a_src, a_tgt);
-    println!("acid_distance source->target={:.4}", d_src_tgt);
+    compare(&source, &target, &y64);
+}
+
+pub fn compare(source: &[f64], target: &[f64], output: &[f64]) {
+    use cdat_analysis::acid::{distance, measure};
+    let [s, t, o] = [source, target, output].map(measure);
     println!(
-        "acid_distance output->target={:.4} (lower=more target-like)",
-        d_out_tgt
+        "accepted voiced frames source={} target={} output={}",
+        s.accepted, t.accepted, o.accepted
     );
-    println!(
-        "acid_distance output->source={:.4} (higher=less source leakage)",
-        d_out_src
-    );
-    println!(
-        "acid_leakage_ratio output_src/output_tgt={:.4} (>1 means closer to target)",
-        d_out_src / d_out_tgt.max(1e-9)
-    );
+    for (name, a, b) in [
+        ("source->target", &s, &t),
+        ("output->target", &o, &t),
+        ("output->source", &o, &s),
+    ] {
+        if let Some(d) = cdat_analysis::acid::pooled_distance(a, b) {
+            println!("pooled distance {name}={d:.4}");
+        }
+        match distance(a, b) {
+            Some(d) => println!("acoustic distance {name}={d:.4}"),
+            None => println!(
+                "acoustic distance {name}=unavailable (insufficient shared voiced evidence)"
+            ),
+        }
+    }
 }

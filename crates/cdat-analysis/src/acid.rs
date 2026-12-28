@@ -1,118 +1,153 @@
+//! Offline acoustic comparison. A distance is not a speaker probability.
 use crate::{offline, HISTORY};
 use cdat_core::{HOP, RATE, WINDOW};
-use std::f64::consts::TAU;
+use rustfft::{num_complex::Complex64, FftPlanner};
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Acid {
-    pub f0: f64,
-    pub f1: f64,
-    pub f2: f64,
-    pub f3: f64,
-    pub rms: f64,
-    pub centroid_hz: f64,
-    pub tilt_db: f64,
-    pub hf_ratio: f64,
-    pub h1_h2: f64,
+const N: usize = 10;
+type Row = [f64; N];
+const SCALE: Row = [30., 120., 250., 350., 500., 6., 0.1, 6., 9., 9.];
+
+#[derive(Clone, Default)]
+struct Moments {
+    mass: f64,
+    mean: Row,
+    scatter: [Row; N],
 }
-
-fn hann(n: usize) -> Vec<f64> {
-    (0..n)
-        .map(|i| 0.5 - 0.5 * ((TAU * i as f64) / (n as f64 - 1.)).cos())
-        .collect()
-}
-
-pub fn measure(samples: &[f64]) -> Acid {
-    let mut f0s = Vec::new();
-    let mut f1s = Vec::new();
-    let mut f2s = Vec::new();
-    let mut f3s = Vec::new();
-    let mut rmss = Vec::new();
-    let mut h1 = 0.0f64;
-    let mut h2 = 0.0f64;
-    let mut hcount = 0.0f64;
-    for (i, chunk) in samples.windows(HISTORY).step_by(4 * HOP).enumerate() {
-        if let Some(e) = offline(chunk.try_into().unwrap(), (i * 4 * HOP) as i64 + 960) {
-            if e.confidence >= 0.6 {
-                f0s.push(e.pitch);
-                f1s.push(e.formants[0]);
-                f2s.push(e.formants[1]);
-                f3s.push(e.formants[2]);
-                rmss.push(e.rms);
-                h1 += e.amplitude[0];
-                h2 += e.amplitude[1];
-                hcount += 1.0;
+impl Moments {
+    fn add(&mut self, x: Row, weight: f64) {
+        let delta: Row = std::array::from_fn(|i| x[i] - self.mean[i]);
+        self.mass += weight;
+        for (m, d) in self.mean.iter_mut().zip(delta) {
+            *m += d * weight / self.mass;
+        }
+        for (row, d) in self.scatter.iter_mut().zip(delta) {
+            for ((v, y), m) in row.iter_mut().zip(x).zip(self.mean) {
+                *v += weight * d * (y - m);
             }
         }
     }
-    let med = |v: &mut Vec<f64>| {
-        if v.is_empty() {
-            return 0.0;
+    fn squared(&self, other: &Self) -> f64 {
+        // Cholesky solve for the pooled, regularized Mahalanobis distance.
+        let mut l = [[0.; N]; N];
+        let mut y = [0.; N];
+        for i in 0..N {
+            for j in 0..=i {
+                let pooled =
+                    0.5 * (self.scatter[i][j] / self.mass + other.scatter[i][j] / other.mass);
+                let value = 0.75 * pooled - (0..j).map(|k| l[i][k] * l[j][k]).sum::<f64>();
+                l[i][j] = if i == j {
+                    (value + 0.25 * SCALE[i].powi(2)).sqrt()
+                } else {
+                    value / l[j][j]
+                };
+            }
+            let prior = (0..i).map(|j| l[i][j] * y[j]).sum::<f64>();
+            y[i] = (self.mean[i] - other.mean[i] - prior) / l[i][i];
         }
-        v.sort_by(f64::total_cmp);
-        v[v.len() / 2]
-    };
-    let n = WINDOW.min(samples.len());
-    let start = (samples.len().saturating_sub(n)) / 2;
-    let w = hann(n);
-    let mut bins = vec![rustfft::num_complex::Complex64::default(); n];
-    for (i, b) in bins.iter_mut().enumerate() {
-        b.re = samples[start + i] * w[i];
-    }
-    let mut planner = rustfft::FftPlanner::new();
-    let fft = planner.plan_fft_forward(n);
-    fft.process(&mut bins);
-    let mut num = 0.0;
-    let mut den = 0.0;
-    let mut low = 0.0;
-    let mut high = 0.0;
-    let mut hf = 0.0;
-    for k in 1..n / 2 {
-        let p = bins[k].norm_sqr();
-        let f = k as f64 * RATE as f64 / n as f64;
-        num += f * p;
-        den += p;
-        if f < 1500.0 {
-            low += p;
-        } else {
-            high += p;
-        }
-        if f >= 3000.0 {
-            hf += p;
-        }
-    }
-    let centroid = if den > 0.0 { num / den } else { 0.0 };
-    let tilt_db = 10.0 * ((low + 1e-12) / (high + 1e-12)).log10();
-    let hf_ratio = hf / (den + 1e-12);
-    let h1_h2 = if hcount > 0.0 && h2 > 1e-9 {
-        20.0 * ((h1 / hcount) / (h2 / hcount) + 1e-9).log10()
-    } else {
-        0.0
-    };
-    Acid {
-        f0: med(&mut f0s),
-        f1: med(&mut f1s),
-        f2: med(&mut f2s),
-        f3: med(&mut f3s),
-        rms: med(&mut rmss),
-        centroid_hz: centroid,
-        tilt_db,
-        hf_ratio,
-        h1_h2,
+        y.iter().map(|x| x * x).sum::<f64>() / N as f64
     }
 }
 
-/// Normalized distance (ACID-like). Lower means more similar.
-pub fn distance(a: Acid, b: Acid) -> f64 {
-    let dims = [
-        ((a.f0 - b.f0) / 30.0),
-        ((a.f1 - b.f1) / 120.0),
-        ((a.f2 - b.f2) / 250.0),
-        ((a.f3 - b.f3) / 350.0),
-        ((a.rms - b.rms) / 0.05),
-        ((a.centroid_hz - b.centroid_hz) / 500.0),
-        ((a.tilt_db - b.tilt_db) / 6.0),
-        ((a.hf_ratio - b.hf_ratio) / 0.1),
-        ((a.h1_h2 - b.h1_h2) / 6.0),
-    ];
-    (dims.iter().map(|d| d * d).sum::<f64>() / dims.len() as f64).sqrt()
+#[derive(Default)]
+pub struct Acid {
+    groups: [Moments; 3],
+    pooled: Moments,
+    pub accepted: usize,
+}
+
+pub fn measure(samples: &[f64]) -> Acid {
+    let mut out = Acid::default();
+    let fft = FftPlanner::new().plan_fft_forward(WINDOW);
+    let mut bins = [Complex64::default(); WINDOW];
+    let mut scratch = vec![Complex64::default(); fft.get_inplace_scratch_len()];
+    let window: [f64; WINDOW] = std::array::from_fn(|i| {
+        (std::f64::consts::PI * i as f64 / WINDOW as f64)
+            .sin()
+            .powi(2)
+    });
+    for (i, chunk) in samples.windows(HISTORY).step_by(4 * HOP).enumerate() {
+        let Some(e) = offline(chunk.try_into().unwrap(), (i * 4 * HOP + WINDOW) as i64)
+            .filter(|e| e.confidence >= 0.6)
+        else {
+            continue;
+        };
+        for ((bin, x), w) in bins.iter_mut().zip(&chunk[WINDOW..]).zip(window) {
+            *bin = Complex64::new(x * w, 0.);
+        }
+        fft.process_with_scratch(&mut bins, &mut scratch);
+        let (mut moment, mut total, mut low, mut hf) = (0., 0., 0., 0.);
+        for (k, b) in bins.iter().enumerate().take(WINDOW / 2).skip(1) {
+            let f = k as f64 * RATE as f64 / WINDOW as f64;
+            let p = b.norm_sqr();
+            moment += p * f;
+            total += p;
+            if f < 1500. {
+                low += p;
+            }
+            if f >= 3000. {
+                hf += p;
+            }
+        }
+        if total < 1e-12 {
+            continue;
+        }
+        let [f1, f2, f3] = e.formants;
+        let [h2, h3, h4] = [1, 2, 3].map(|j| {
+            (20. * (e.amplitude[0].max(1e-9) / e.amplitude[j].max(1e-9)).log10()).clamp(-30., 60.)
+        });
+        let tilt = 10. * ((low + 1e-12) / ((total - low).max(0.) + 1e-12)).log10();
+        // Broad articulation strata, invariant to uniform tract scaling.
+        let ratio = f2 / f1;
+        let group = usize::from(ratio > 2.5) + usize::from(ratio > 4.);
+        let row = [
+            e.pitch,
+            f1,
+            f2,
+            f3,
+            moment / total,
+            tilt,
+            hf / total,
+            h2,
+            h3,
+            h4,
+        ];
+        out.groups[group].add(row, e.confidence);
+        out.pooled.add(row, e.confidence);
+        out.accepted += 1;
+    }
+    out
+}
+
+/// Unconditioned comparison for known parallel material such as generated vowels.
+pub fn pooled_distance(a: &Acid, b: &Acid) -> Option<f64> {
+    (a.pooled.mass.min(b.pooled.mass) >= 5.).then(|| a.pooled.squared(&b.pooled).sqrt())
+}
+
+/// Only compare well-supported common acoustic contexts.
+pub fn distance(a: &Acid, b: &Acid) -> Option<f64> {
+    let mut sum = 0.;
+    let mut mass = 0.;
+    for (x, y) in a.groups.iter().zip(&b.groups) {
+        let w = x.mass.min(y.mass);
+        if w >= 5. {
+            sum += w * x.squared(y);
+            mass += w;
+        }
+    }
+    (mass > 0.).then(|| (sum / mass).sqrt())
+}
+
+#[test]
+fn excludes_unsupported_and_regularizes_constant_signals() {
+    let empty = measure(&[0.; 1]);
+    assert_eq!(distance(&empty, &empty), None);
+    let mut a = Acid::default();
+    let mut b = Acid::default();
+    a.groups[0].add([1.; N], 10.);
+    b.groups[1].add([2.; N], 10.);
+    assert_eq!(distance(&a, &b), None);
+    b.groups[0].add([2.; N], 10.);
+    assert_eq!(distance(&a, &a), Some(0.));
+    assert_eq!(distance(&a, &b), distance(&b, &a));
+    assert!(distance(&a, &b).unwrap() > 0.);
 }

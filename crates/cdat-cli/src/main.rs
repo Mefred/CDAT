@@ -92,6 +92,10 @@ fn main() -> Result<()> {
         }
         #[cfg(not(feature = "live"))]
         "devices" | "live" => return Err("rebuild with --features live".into()),
+        "compare" => {
+            let read=|key| input::read(Path::new(flag(key)?));
+            cdat_bench::eval::compare(&read("--source")?,&read("--target")?,&read("--output")?);
+        }
         "evaluate" => {
             let metrics = cdat_bench::eval::run_synthetic();
             cdat_bench::eval::print_report(&metrics);
@@ -176,7 +180,7 @@ fn main() -> Result<()> {
             fs::write(flag("--output")?, p.encode()?)?;
         }
         _ => return Err(
-            "expected compile, inspect, validate, convert, benchmark, evaluate or test-identity"
+            "expected compile, inspect, validate, convert, benchmark, compare, evaluate or test-identity"
                 .into(),
         ),
     }

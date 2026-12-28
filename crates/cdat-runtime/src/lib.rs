@@ -205,7 +205,7 @@ fn envelope_gains(
     // This is a lightweight structured sparse transport: local nonnegative
     // gains with bounded support and smoothness.
     let mut prev = 1.0f32;
-    for k in 1..513 {
+    for (k, gain) in out.iter_mut().enumerate().skip(1) {
         let freq = k as f32 * RATE as f32 / FFT as f32;
         let s = env_at(freq, src_pitch, src_harmonics).cbrt();
         let t = env_at(freq, tgt_pitch, tgt_harmonics).cbrt();
@@ -218,7 +218,7 @@ fn envelope_gains(
         // Smooth to avoid ringing.
         let smoothed = prev + (g - prev) * 0.35;
         prev = smoothed;
-        out[k] = 1.0 + (smoothed - 1.0) * confidence;
+        *gain = 1.0 + (smoothed - 1.0) * confidence;
     }
     out[0] = 1.0;
 }
