@@ -88,7 +88,7 @@ pub fn connect(
         Playback {
             rx: receive,
             ratio: RATE as f32 / output as f32,
-            prefill: 3 * HOP,
+            prefill: crate::DEFAULT_PREFILL_HOPS * HOP,
             seen_drops: 0,
             active: false,
             phase: 0.,
@@ -321,7 +321,13 @@ mod tests {
     }
     #[test]
     fn priming_and_recovery() {
+        for hops in [3, crate::DEFAULT_PREFILL_HOPS] {
+            check_recovery(hops);
+        }
+    }
+    fn check_recovery(hops: usize) {
         let (mut c, mut worker, mut p, stats) = connect(Engine::default(), RATE, RATE);
+        p.prefill = hops * HOP;
         let mut y = [1f32; HOP];
         p.read(&mut y, 1);
         assert_eq!(y, [0.; HOP]);
@@ -331,7 +337,8 @@ mod tests {
             p.read(&mut y, 1);
         }
         assert!((y[0] - 0.5).abs() < 1e-6);
-        for _ in 0..6 {
+        // Drain the queued hops, then allow three callbacks to decay to zero.
+        for _ in 0..hops + 3 {
             p.read(&mut y, 1);
         }
         assert_eq!(stats.starved.load(Relaxed), 1);
@@ -382,23 +389,26 @@ mod tests {
     }
     #[test]
     fn independent_clocks() {
-        for fast in [false, true] {
-            let (_, mut w, mut p, s) = connect(Engine::default(), RATE, RATE);
-            // 30 seconds of virtual time, one sample of drift every 20 hops (417 ppm).
-            for i in 0..12000 {
-                w.tx.push_entire_slice(&[0.25; HOP]).unwrap();
-                let size = if i % 20 != 0 {
-                    HOP
-                } else if fast {
-                    HOP + 1
-                } else {
-                    HOP - 1
-                };
-                p.read(&mut [0f32; HOP + 1][..size], 1);
+        for hops in [3, crate::DEFAULT_PREFILL_HOPS] {
+            for fast in [false, true] {
+                let (_, mut w, mut p, s) = connect(Engine::default(), RATE, RATE);
+                p.prefill = hops * HOP;
+                // 30 seconds of virtual time, one sample of drift every 20 hops (417 ppm).
+                for i in 0..12000 {
+                    w.tx.push_entire_slice(&[0.25; HOP]).unwrap();
+                    let size = if i % 20 != 0 {
+                        HOP
+                    } else if fast {
+                        HOP + 1
+                    } else {
+                        HOP - 1
+                    };
+                    p.read(&mut [0f32; HOP + 1][..size], 1);
+                }
+                assert_eq!(s.starved.load(Relaxed), 0);
+                assert!(p.rx.slots() < p.prefill + 2 * HOP);
+                assert_eq!(p.drift < 0., fast);
             }
-            assert_eq!(s.starved.load(Relaxed), 0);
-            assert!(p.rx.slots() < 5 * HOP);
-            assert_eq!(p.drift < 0., fast);
         }
     }
 }

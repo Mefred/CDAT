@@ -142,8 +142,9 @@ macro_rules! open_stream {
         }
     };
 }
+pub const DEFAULT_PREFILL_HOPS: usize = 5;
 pub fn live(engine: Engine, input: Option<&str>, output: Option<&str>) -> Result<()> {
-    live_for(engine, input, output, None, 3)
+    live_for(engine, input, output, None, DEFAULT_PREFILL_HOPS)
 }
 pub fn live_for(
     engine: Engine,

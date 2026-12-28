@@ -90,7 +90,7 @@ fn main() -> Result<()> {
                 option("--input-device")?,
                 option("--output-device")?,
                 seconds.map(|v| std::time::Duration::from_secs(v.into())),
-                option("--prefill-hops")?.unwrap_or("3").parse()?,
+                option("--prefill-hops")?.map(str::parse).transpose()?.unwrap_or(cdat_audio::DEFAULT_PREFILL_HOPS),
             )?
         }
         #[cfg(not(feature = "live"))]
