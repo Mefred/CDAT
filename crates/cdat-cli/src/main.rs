@@ -16,6 +16,12 @@ fn report(p: &Profile) {
     println!("CDVP 1.{}  {:02x?}", p.minor(), p.id);
     println!("{} recordings, {} oral frames", p.recordings, p.frames);
     println!("pitch p10/50/90 {:?} Hz, RMS {:.4}", p.pitch, p.rms);
+    if let Some(a) = &p.speech {
+        println!(
+            "{} active speech envelopes with cross-band covariance",
+            a.count
+        );
+    }
     if let Some(v) = &p.vowels {
         println!(
             "{} vowel envelopes, mean {:.1?} dB, deviation {:.1?} dB",

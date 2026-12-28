@@ -19,7 +19,7 @@ The harness builds a test-only ALSA PCM plugin in a temporary directory. The chi
 
 [One earlier pair of vowel-only runs](../benchmarks/virtual-live.csv) measured first non-silent playback at output indices 1231 (25.65 ms at 48 kHz) and 1193 (27.05 ms at 44.1 kHz). These indices include startup silence and depend on the relative stream start times. They cannot establish physical microphone-to-headphone latency. Both runs had late hops and playback starvation. In separate stress runs an extra queued hop added roughly 2.5 ms and failed to eliminate gaps. One worker stall reached 77.9 ms.
 
-The deterministic callback regression feeds a complete capture hop, runs one worker step and requests a matching playback hop. At 48 kHz the expected impulse index is input index + 840 + 120 × (prefill hops − 1). It checks every supported prefill setting with stereo playback and counts heap allocations in application code on the test thread. The drift regression separately simulates 30 seconds with the output clock faster or slower by approximately 417 ppm.
+The deterministic callback regression feeds a complete capture hop, runs one worker step and requests a matching playback hop. For the bypass engine at 48 kHz the expected impulse index is input index + 840 + 120 × (prefill hops − 1). It checks every supported prefill setting with stereo playback and counts heap allocations in application code on the test thread. The drift regression separately simulates 30 seconds with the output clock faster or slower by approximately 417 ppm.
 
 ## Lag, harmonic and FIR loop comparison
 

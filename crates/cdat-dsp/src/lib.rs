@@ -187,3 +187,98 @@ impl Bank {
         })
     }
 }
+
+/// 10 ms, four-overlap Hann analysis and synthesis for post-conversion
+/// envelope edits. Hann squared sums to 3/2 across these four shifts.
+pub struct ShortBank {
+    forward: Arc<dyn Fft<f32>>,
+    inverse: Arc<dyn Fft<f32>>,
+    scratch: Vec<C>,
+    window: [f32; SHORT],
+    input: [f32; SHORT],
+    sum: [f32; SHORT],
+    bins: [C; SHORT_FFT],
+    priming: usize,
+}
+impl Default for ShortBank {
+    fn default() -> Self {
+        let mut planner = FftPlanner::new();
+        let forward = planner.plan_fft_forward(SHORT_FFT);
+        let inverse = planner.plan_fft_inverse(SHORT_FFT);
+        let scratch = vec![
+            C::default();
+            forward
+                .get_inplace_scratch_len()
+                .max(inverse.get_inplace_scratch_len())
+        ];
+        Self {
+            forward,
+            inverse,
+            scratch,
+            window: std::array::from_fn(|i| {
+                (std::f32::consts::PI * i as f32 / SHORT as f32)
+                    .sin()
+                    .powi(2)
+            }),
+            input: [0.; SHORT],
+            sum: [0.; SHORT],
+            bins: [C::default(); SHORT_FFT],
+            priming: Self::DELAY,
+        }
+    }
+}
+impl ShortBank {
+    pub const DELAY: usize = SHORT - HOP;
+    pub fn reset(&mut self) {
+        self.input.fill(0.);
+        self.sum.fill(0.);
+        self.priming = Self::DELAY;
+    }
+    pub fn process(&mut self, input: &Block, edit: impl FnOnce(&mut [C; SHORT_FFT])) -> Block {
+        self.input.copy_within(HOP.., 0);
+        self.input[Self::DELAY..].copy_from_slice(input);
+        self.bins.fill(C::default());
+        for ((b, x), w) in self.bins.iter_mut().zip(&self.input).zip(&self.window) {
+            b.re = x * w;
+        }
+        self.forward
+            .process_with_scratch(&mut self.bins, &mut self.scratch);
+        edit(&mut self.bins);
+        self.inverse
+            .process_with_scratch(&mut self.bins, &mut self.scratch);
+        for ((s, b), w) in self.sum.iter_mut().zip(&self.bins).zip(&self.window) {
+            *s += b.re * w * (2. / (3. * SHORT_FFT as f32));
+        }
+        let out = if self.priming > 0 {
+            self.priming -= HOP;
+            [0.; HOP]
+        } else {
+            std::array::from_fn(|i| self.sum[i])
+        };
+        self.sum.copy_within(HOP.., 0);
+        self.sum[Self::DELAY..].fill(0.);
+        out
+    }
+}
+
+#[test]
+fn short_bank_identity_is_sample_aligned_including_tail_and_reset() {
+    let mut bank = ShortBank::default();
+    let input: Vec<Block> = (0..32)
+        .map(|n| std::array::from_fn(|i| ((n * HOP + i) as f32 * 0.31).sin()))
+        .collect();
+    for _ in 0..2 {
+        bank.reset();
+        for n in 0..input.len() + 3 {
+            let block = bank.process(input.get(n).unwrap_or(&[0.; HOP]), |_| {});
+            if n < 3 {
+                assert_eq!(block, [0.; HOP]);
+            } else {
+                for (x, y) in block.into_iter().zip(input[n - 3]) {
+                    assert!((x - y).abs() < 2e-6);
+                }
+            }
+        }
+        bank.process(&[1.; HOP], |_| {});
+    }
+}

@@ -4,8 +4,9 @@ use cdat_runtime::Engine;
 use std::time::Instant;
 
 pub fn process(engine: &mut Engine, input: &[f64], benchmark: bool) -> Vec<f32> {
-    let mut out = Vec::with_capacity(input.len() + WINDOW);
-    let mut times = Vec::with_capacity(input.len() / HOP + 8);
+    let delay = engine.delay_samples();
+    let mut out = Vec::with_capacity(input.len() + delay + HOP);
+    let mut times = Vec::with_capacity(input.len().div_ceil(HOP) + delay / HOP);
     let mut run = |x: &Block| {
         let t = Instant::now();
         let block = engine.process(x);
@@ -21,7 +22,7 @@ pub fn process(engine: &mut Engine, input: &[f64], benchmark: bool) -> Vec<f32> 
         }
         run(&x);
     }
-    for _ in 0..DELAY / HOP {
+    for _ in 0..delay / HOP {
         run(&[0.; HOP]);
     }
     if benchmark {
@@ -29,7 +30,7 @@ pub fn process(engine: &mut Engine, input: &[f64], benchmark: bool) -> Vec<f32> 
         println!(
             "mean {mean:.2} us/hop, processing RTF {:.4}, algorithmic delay {:.2} ms",
             mean * RATE as f64 / (HOP as f64 * 1e6),
-            1000. * DELAY as f64 / RATE as f64
+            1000. * delay as f64 / RATE as f64
         );
         times.sort_unstable();
         let us = [500, 950, 990, 999, 1000]
@@ -41,7 +42,7 @@ pub fn process(engine: &mut Engine, input: &[f64], benchmark: bool) -> Vec<f32> 
             times.iter().filter(|&&x| x > 2500000).count()
         );
     }
-    out.copy_within(DELAY..DELAY + input.len(), 0);
+    out.copy_within(delay..delay + input.len(), 0);
     out.truncate(input.len());
     out
 }

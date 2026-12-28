@@ -1,4 +1,4 @@
-# CDVP 1.0 through 1.6
+# CDVP 1.0 through 1.7
 
 ## CDVP 1.0 oral layout
 
@@ -69,3 +69,9 @@ Minor 6 requires all 1.5 fields. BASE occupies 288 bytes. At offset 124 a little
 Use the 1.3 Hann-windowed power bins on accepted oral frames. Sum bins 3 through 175 inclusive. Keep frames with total power at least 1e−6 and at least 60% of it in bins 3 through 17. This favors vowel-like spectra without classifying phonemes. Each triangular band peaks at bin 8j for j = 1 through 20, falling linearly to zero eight bins to either side. Exclude bins below 3. Divide each weighted sum by total power, floor at 1e−8 and take 10 log10. Accumulate each coordinate with Welford's update over all supported frames.
 
 The live matcher estimates the same statistics after pitch, tract and harmonic changes. It updates every 5 ms during voiced support with a running mean and variance, then exponentially discounts history after 300 observations. It regularizes both variances by 9 dB², bounds the standard deviation ratio to 0.70–1.55, and ramps in the correction over 150 observations. Overlapping filters approximate a partial shift in mean and contrast with per-band requests limited to −7 to +4 dB. The trailing 20 ms window requires no future samples. This is a causal approximation to marginal distribution matching. Cross-band dependencies and phoneme correspondence remain unmodeled.
+
+## CDVP 1.7 active speech statistics
+
+Minor 7 requires all 1.6 fields. BASE occupies 1,212 bytes. After the first 288 bytes, offset 288 holds the active window count (little-endian u32, at least 2,000). This includes unvoiced sounds and is independent of the oral frame count. Offset 292 holds 20 means in [−80, 0] dB. Offset 372 holds the 210 lower triangular population covariances in dB² at index i(i+1)/2 + j for zero-based i ≥ j. All values in both arrays are finite little-endian f32. Magnitudes of covariance entries cannot exceed 1,600. Diagonal entries must be nonnegative and the matrix must admit a Cholesky factor after adding 0.01 to its diagonal.
+
+Take non-overlapping 480-sample periodic Hann windows per recording. Zero pad to 512 and sum squared FFT magnitudes over bins 1–85. Discard totals below 1e−5. Retain totals at least 0.0004 times the recording's remaining 90th percentile (lower order statistic). Triangles centered at bins 4, 8, …, 80 fall linearly to zero four bins away. Divide each weighted sum by the total, floor at 1e−8 and take 10 log10. Pool with a multivariate Welford update in double precision and divide by the population count. The compiler falls back to 1.6 when coverage is insufficient or the covariance trace falls below 80 dB².

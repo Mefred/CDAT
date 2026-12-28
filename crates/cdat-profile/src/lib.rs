@@ -1,4 +1,4 @@
-//! Canonical CDVP 1.0 through 1.6 subsets. See docs/profile-format.md.
+//! Canonical CDVP 1.0 through 1.7 subsets. See docs/profile-format.md.
 use cdat_core::{MAX_VERTICES, RATE};
 use sha2::{Digest, Sha256};
 
@@ -39,7 +39,14 @@ pub struct VowelStats {
     pub deviation: cdat_core::Envelope,
 }
 #[derive(Debug, Clone, PartialEq)]
+pub struct SpeechStats {
+    pub count: u32,
+    pub mean: cdat_core::Envelope,
+    pub covariance: cdat_core::Covariance,
+}
+#[derive(Debug, Clone, PartialEq)]
 pub struct Profile {
+    pub speech: Option<SpeechStats>,
     pub vowels: Option<VowelStats>,
     pub id: [u8; 16],
     pub recordings: u32,
@@ -92,6 +99,7 @@ fn layout(n: usize, regions: usize, minor: u8) -> [(usize, usize); 12] {
         (
             1,
             match minor {
+                7 => 292 + 4 * (cdat_core::DETAIL + cdat_core::MOMENTS),
                 6 => 128 + 8 * cdat_core::DETAIL,
                 5 => 124,
                 4 => 28 + 4 * cdat_core::VOICE_BANDS,
@@ -114,7 +122,9 @@ fn layout(n: usize, regions: usize, minor: u8) -> [(usize, usize); 12] {
 }
 impl Profile {
     pub fn minor(&self) -> u8 {
-        if self.vowels.is_some() {
+        if self.speech.is_some() {
+            7
+        } else if self.vowels.is_some() {
             6
         } else if self.harmonic_db.is_some() {
             5
@@ -150,6 +160,17 @@ impl Profile {
                 || (power.iter().sum::<f32>() - 1.).abs() > 1e-5
             {
                 return Err("invalid voiced spectrum");
+            }
+        }
+        if let Some(a) = &self.speech {
+            if self.vowels.is_none()
+                || a.count < 2000
+                || !a.mean.iter().all(|x| (-80.0..=0.).contains(x))
+                || !a.covariance.iter().all(|x| x.abs() <= 1600.)
+                || (0..cdat_core::DETAIL).any(|i| a.covariance[cdat_core::packed(i, i)] < 0.)
+                || cdat_core::factor(&a.covariance, 0.01).is_none()
+            {
+                return Err("invalid active speech moments");
             }
         }
         if let Some(v) = &self.vowels {
@@ -274,6 +295,11 @@ impl Profile {
                         data.extend(floats(&v.mean));
                         data.extend(floats(&v.deviation));
                     }
+                    if let Some(a) = &self.speech {
+                        data.extend(a.count.to_le_bytes());
+                        data.extend(floats(&a.mean));
+                        data.extend(floats(&a.covariance));
+                    }
                 }
                 b"CHRT" => {
                     data.extend([1, 0, 0, 0, 3, 0, 0, 0]);
@@ -327,7 +353,7 @@ impl Profile {
     pub fn decode(data: &[u8]) -> Result<Self> {
         if !(832..=LIMIT).contains(&data.len())
             || &data[..6] != b"CDVP\x01\0"
-            || data[6] > 6
+            || data[6] > 7
             || data[7] != 0
         {
             return Err("invalid CDVP size or version");
@@ -355,6 +381,11 @@ impl Profile {
             recordings: word(sections[0], 16),
             frames: word(sections[0], 20),
             pitch: array(sections[1]),
+            speech: (data[6] >= 7).then(|| SpeechStats {
+                count: word(sections[1], 288),
+                mean: array(&sections[1][292..]),
+                covariance: array(&sections[1][292 + 4 * cdat_core::DETAIL..]),
+            }),
             vowels: (data[6] >= 6).then(|| VowelStats {
                 count: word(sections[1], 124),
                 mean: array(&sections[1][128..]),
@@ -404,6 +435,7 @@ mod tests {
                 frames: 30,
                 pitch: [100., 120., 150.],
                 rms: 0.2,
+                speech: None,
                 vowels: None,
                 harmonic_db: None,
                 upper_formants: None,

@@ -1,4 +1,5 @@
 mod noise;
+mod speech;
 use cdat_analysis::{offline, HISTORY};
 use cdat_core::{FFT, HOP, MAX_VERTICES, VOICE_BANDS, VOICE_EDGES, WINDOW};
 use cdat_profile::{Profile, Vertex};
@@ -8,6 +9,7 @@ use sha2::{Digest, Sha256};
 #[derive(Default)]
 pub struct Compiler {
     hash: Sha256,
+    speech: speech::Corpus,
     noise: noise::NoiseCorpus,
     recordings: u32,
     vowels: u32,
@@ -28,6 +30,7 @@ impl Compiler {
         }
         self.recordings += 1;
         self.noise.add(x);
+        self.speech.add(x);
         let before = self.frames.len();
         let fft = FftPlanner::new().plan_fft_forward(FFT);
         let mut scratch = vec![Complex64::default(); fft.get_inplace_scratch_len()];
@@ -177,6 +180,7 @@ impl Compiler {
                 deviation: self.m2.map(|x| (x / self.vowels as f64).sqrt() as f32),
             });
         let p = Profile {
+            speech: vowels.as_ref().and_then(|_| self.speech.finish()),
             vowels,
             harmonic_db,
             upper_formants,

@@ -2,6 +2,7 @@ mod dynamics;
 mod envelope;
 mod harmonics;
 mod noise;
+mod speech;
 mod subpitch;
 mod timbre;
 mod tract;
@@ -239,6 +240,7 @@ pub struct Engine {
     pitch: bool,
     headroom: f32,
     dynamics: dynamics::Dynamics,
+    speech: Option<speech::Transport>,
     pub limited: u64,
     pub max_reduction: f32,
     pub voiced: u64,
@@ -256,15 +258,33 @@ impl Engine {
             return Err("strength must be 0 to 1");
         }
         Ok(Self {
+            speech: p
+                .speech
+                .as_ref()
+                .filter(|_| pitch && strength > 0.)
+                .map(speech::Transport::new)
+                .transpose()?,
             profile: Some(p),
             strength,
             pitch,
             ..Self::default()
         })
     }
+    /// Total processing delay, excluding device buffering. Fixed at construction.
+    pub fn delay_samples(&self) -> usize {
+        DELAY
+            + if self.speech.is_some() {
+                cdat_dsp::ShortBank::DELAY
+            } else {
+                0
+            }
+    }
     /// A discontinuity invalidates phase and overlap, but not the speaker baseline.
     pub fn discontinuity(&mut self) {
         self.bank.reset();
+        if let Some(s) = &mut self.speech {
+            s.reset();
+        }
         self.headroom = 0.;
         self.dynamics = dynamics::Dynamics::default();
         self.noise = noise::Shaper::default();
@@ -478,6 +498,9 @@ impl Engine {
             }
             self.headroom += step;
         }
+        if let Some(s) = &mut self.speech {
+            output = s.apply(&output, self.strength, budget);
+        }
         output.map(|x| {
             if !x.is_finite() {
                 return 0.;
@@ -615,6 +638,7 @@ fn loud_input_reserves_headroom_and_emergency_releases_it() {
             rms: 0.1,
             high_fraction: Some(0.2),
             spectrum: Some([1. / 9.; 9]),
+            speech: None,
             vowels: None,
             harmonic_db: None,
             upper_formants: None,

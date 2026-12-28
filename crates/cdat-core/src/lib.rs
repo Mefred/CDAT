@@ -63,3 +63,52 @@ fn vowel_bands_are_level_invariant_and_ignore_rumble_and_frication() {
     power[0] = 5000.;
     assert_eq!(Some(a), vowel_envelope(&power.map(|x| x * 0.02)));
 }
+/// Short-time log power envelopes, including consonants, on a 512-point
+/// FFT grid. Triangles have 375 Hz spacing and share power at the edges.
+pub const SHORT: usize = 4 * HOP;
+pub const SHORT_FFT: usize = 512;
+pub const MOMENTS: usize = DETAIL * (DETAIL + 1) / 2;
+pub type Covariance = [f32; MOMENTS];
+
+pub fn packed(row: usize, col: usize) -> usize {
+    row * (row + 1) / 2 + col
+}
+
+pub fn speech_envelope(power: &[f32; 86]) -> Option<(f32, Envelope)> {
+    let energy = power[1..].iter().sum::<f32>();
+    if energy < 1e-5 || !energy.is_finite() {
+        return None;
+    }
+    let bands = std::array::from_fn(|j| {
+        let c = 4 * (j + 1);
+        let sum = (c - 3..=c + 3)
+            .map(|k| power[k] * (1. - k.abs_diff(c) as f32 * 0.25))
+            .sum::<f32>();
+        10. * (sum / energy).clamp(1e-8, 1.).log10()
+    });
+    Some((energy, bands))
+}
+
+/// Lower triangular square root of the regularized covariance. Reject
+/// non-positive pivots before a profile can drive the real-time path.
+pub fn factor(cov: &Covariance, ridge: f32) -> Option<Covariance> {
+    let mut l = [0.; MOMENTS];
+    for i in 0..DETAIL {
+        for j in 0..=i {
+            let index = packed(i, j);
+            let mut d = cov[index];
+            for k in 0..j {
+                d -= l[packed(i, k)] * l[packed(j, k)];
+            }
+            if i == j {
+                if d + ridge <= 0. || !(d + ridge).is_finite() {
+                    return None;
+                }
+                l[index] = (d + ridge).sqrt();
+            } else {
+                l[index] = d / l[packed(j, j)];
+            }
+        }
+    }
+    Some(l)
+}

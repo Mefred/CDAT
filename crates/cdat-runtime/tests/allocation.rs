@@ -5,16 +5,22 @@ mod allocation_counter;
 use allocation_counter::allocations;
 #[test]
 fn processing_does_not_allocate() {
-    check(None, None);
-    check(Some([1. / 9.; 9]), None);
-    check(Some([1. / 9.; 9]), Some([1800., 3000.]));
+    check(None, None, false);
+    check(Some([1. / 9.; 9]), None, false);
+    check(Some([1. / 9.; 9]), Some([1800., 3000.]), false);
+    check(Some([1. / 9.; 9]), Some([1800., 3000.]), true);
 }
-fn check(spectrum: Option<cdat_core::Spectrum>, upper_formants: Option<[f32; 2]>) {
+fn check(spectrum: Option<cdat_core::Spectrum>, upper_formants: Option<[f32; 2]>, joint: bool) {
     let mut e = Engine::new(
         Profile {
             id: [0; 16],
             recordings: 1,
             frames: if upper_formants.is_some() { 2000 } else { 500 },
+            speech: joint.then_some(cdat_profile::SpeechStats {
+                count: 2400,
+                mean: [-25.; cdat_core::DETAIL],
+                covariance: [4.; cdat_core::MOMENTS],
+            }),
             vowels: upper_formants.map(|_| cdat_profile::VowelStats {
                 count: 1500,
                 mean: [-25.; cdat_core::DETAIL],
@@ -44,6 +50,9 @@ fn check(spectrum: Option<cdat_core::Spectrum>, upper_formants: Option<[f32; 2]>
     )
     .unwrap();
     let mut bypass = Engine::default();
+    let mut history = [[0.; cdat_core::HOP]; 4];
+    let lag = if joint { 3 } else { 0 };
+    assert_eq!(e.delay_samples(), cdat_core::DELAY + lag * cdat_core::HOP);
     let before = allocations();
     for n in 0..90 {
         let x = std::array::from_fn(|i| {
@@ -62,14 +71,26 @@ fn check(spectrum: Option<cdat_core::Spectrum>, upper_formants: Option<[f32; 2]>
             25..=35 => Budget::FadeToDry,
             _ => Budget::Full,
         };
-        let dry = bypass.process(&x);
+        history.rotate_right(1);
+        history[0] = bypass.process(&x);
+        let dry = history[lag];
         let y = e.process_with_budget(&x, budget);
         assert!(y.iter().all(|s| s.is_finite()));
-        if (30..=35).contains(&n) {
-            assert_eq!(dry, y);
+        if (30 + lag..=35).contains(&n) {
+            if joint {
+                assert!(dry.iter().zip(y).all(|(a, b)| (a - b).abs() < 2e-6));
+            } else {
+                assert_eq!(dry, y);
+            }
         }
         if n == 50 {
             assert_ne!(dry, y);
+        }
+    }
+    if joint {
+        for i in 0..600 {
+            let x = std::array::from_fn(|j| 0.1 * ((i * 120 + j) as f32 * 0.03).sin());
+            assert!(e.process(&x).iter().all(|v| v.is_finite()));
         }
     }
     let mut seed = 31u32;
