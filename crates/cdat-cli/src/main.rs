@@ -95,6 +95,7 @@ fn main() -> Result<()> {
         "evaluate" => {
             let metrics = cdat_bench::eval::run_synthetic();
             cdat_bench::eval::print_report(&metrics);
+            cdat_bench::eval::run_acid_report();
         }
         "convert" | "benchmark" | "test-identity" => {
             let cmd = arg(0)?;

@@ -1,4 +1,6 @@
 //! Shared offline (f64) and streaming (f32) analysis.
+pub mod acid;
+
 pub const HISTORY: usize = 1920;
 #[derive(Debug, Clone, Copy)]
 pub struct Estimate<T> {

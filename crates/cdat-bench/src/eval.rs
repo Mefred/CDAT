@@ -275,3 +275,35 @@ pub fn print_report(metrics: &[Metrics]) {
         );
     }
 }
+
+pub fn run_acid_report() {
+    let n = RATE * 2;
+    let target = synth_vowel(170.0, [500., 1500., 2500.], n, 0.0005);
+    let source = synth_vowel(120.0, [700., 1200., 2600.], n, 0.0005);
+    let mut compiler = Compiler::default();
+    compiler.add(&target).expect("target compile");
+    let profile = compiler.finish().expect("profile");
+    let mut engine = Engine::new(profile, 1.0, true).expect("engine");
+    let y = crate::process(&mut engine, &source, false);
+    let y64: Vec<f64> = y.iter().map(|&v| v as f64).collect();
+
+    let a_src = cdat_analysis::acid::measure(&source);
+    let a_tgt = cdat_analysis::acid::measure(&target);
+    let a_out = cdat_analysis::acid::measure(&y64);
+    let d_out_tgt = cdat_analysis::acid::distance(a_out, a_tgt);
+    let d_out_src = cdat_analysis::acid::distance(a_out, a_src);
+    let d_src_tgt = cdat_analysis::acid::distance(a_src, a_tgt);
+    println!("acid_distance source->target={:.4}", d_src_tgt);
+    println!(
+        "acid_distance output->target={:.4} (lower=more target-like)",
+        d_out_tgt
+    );
+    println!(
+        "acid_distance output->source={:.4} (higher=less source leakage)",
+        d_out_src
+    );
+    println!(
+        "acid_leakage_ratio output_src/output_tgt={:.4} (>1 means closer to target)",
+        d_out_src / d_out_tgt.max(1e-9)
+    );
+}

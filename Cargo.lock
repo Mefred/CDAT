@@ -111,6 +111,10 @@ dependencies = [
 [[package]]
 name = "cdat-analysis"
 version = "0.1.0"
+dependencies = [
+ "cdat-core",
+ "rustfft",
+]
 
 [[package]]
 name = "cdat-audio"
