@@ -10,8 +10,12 @@ fn processing_does_not_allocate() {
     check(Some([1. / 9.; 9]), Some([1800., 3000.]), false);
     check(Some([1. / 9.; 9]), Some([1800., 3000.]), true);
 }
-fn check(spectrum: Option<cdat_core::Spectrum>, upper_formants: Option<[f32; 2]>, joint: bool) {
-    let mut e = Engine::new(
+fn engine(
+    spectrum: Option<cdat_core::Spectrum>,
+    upper_formants: Option<[f32; 2]>,
+    joint: bool,
+) -> Engine {
+    Engine::new(
         Profile {
             id: [0; 16],
             recordings: 1,
@@ -48,7 +52,10 @@ fn check(spectrum: Option<cdat_core::Spectrum>, upper_formants: Option<[f32; 2]>
         1.,
         true,
     )
-    .unwrap();
+    .unwrap()
+}
+fn check(spectrum: Option<cdat_core::Spectrum>, upper_formants: Option<[f32; 2]>, joint: bool) {
+    let mut e = engine(spectrum, upper_formants, joint);
     let mut bypass = Engine::default();
     let mut history = [[0.; cdat_core::HOP]; 4];
     let lag = if joint { 3 } else { 0 };
@@ -87,6 +94,26 @@ fn check(spectrum: Option<cdat_core::Spectrum>, upper_formants: Option<[f32; 2]>
             assert_ne!(dry, y);
         }
     }
+    for n in 0..128 {
+        let x = std::array::from_fn(|i| {
+            0.1 * (std::f32::consts::TAU * (n * 120 + i) as f32 / 400.).sin()
+        });
+        if (100..104).contains(&n) {
+            assert_eq!(e.emergency_budget(), Budget::HoldTrack);
+            let observations = e.voiced;
+            let y = e.process_with_budget(&x, Budget::HoldTrack);
+            assert_eq!(e.voiced, observations);
+            assert!(y.iter().all(|v| v.is_finite()));
+        } else {
+            if n == 104 {
+                assert_eq!(e.emergency_budget(), Budget::FadeToDry);
+            }
+            e.process(&x);
+        }
+    }
+    assert_eq!(e.emergency_budget(), Budget::HoldTrack);
+    e.discontinuity();
+    assert_eq!(e.emergency_budget(), Budget::FadeToDry);
     if joint {
         for i in 0..600 {
             let x = std::array::from_fn(|j| 0.1 * ((i * 120 + j) as f32 * 0.03).sin());
@@ -108,4 +135,44 @@ fn check(spectrum: Option<cdat_core::Spectrum>, upper_formants: Option<[f32; 2]>
     }
     assert_eq!(before, allocations());
     assert!(e.voiced > 0);
+}
+
+#[test]
+fn short_deadline_bursts_preserve_transposition() {
+    // Stress one 10 ms emergency per 57.5 ms on a steady 120 Hz vowel.
+    // Compare projection onto the source and target fundamentals at the
+    // output against uninterrupted rendering and the dry fallback.
+    fn run(fallback: Budget) -> [f64; 2] {
+        let mut e = engine(Some([1. / 9.; 9]), Some([1800., 3000.]), true);
+        let mut sums = [[0.; 2]; 2];
+        for n in 0..1200 {
+            let x = std::array::from_fn(|i| {
+                let phase = std::f64::consts::TAU * (n * 120 + i) as f64 / 400.;
+                (0.1 * phase.sin() + 0.04 * (phase * 2.).sin()) as f32
+            });
+            let tier = if n >= 400 && n % 23 < 4 {
+                fallback
+            } else {
+                Budget::Full
+            };
+            let y = e.process_with_budget(&x, tier);
+            if n >= 400 {
+                for (i, value) in y.into_iter().enumerate() {
+                    for (sum, hz) in sums.iter_mut().zip([120., 150.]) {
+                        let angle = std::f64::consts::TAU * hz * (n * 120 + i) as f64 / 48000.;
+                        sum[0] += value as f64 * angle.sin();
+                        sum[1] += value as f64 * angle.cos();
+                    }
+                }
+            }
+        }
+        sums.map(|[a, b]| a.hypot(b) / 48000.)
+    }
+    let full = run(Budget::Full);
+    let dry = run(Budget::FadeToDry);
+    let held = run(Budget::HoldTrack);
+    eprintln!("full {full:?} dry {dry:?} held {held:?}");
+    assert!(full[1] > 0.02);
+    assert!(held[1] > 0.9 * full[1]);
+    assert!(held[0] < 0.2 * dry[0]);
 }

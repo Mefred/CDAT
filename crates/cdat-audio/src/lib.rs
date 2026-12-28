@@ -202,7 +202,7 @@ pub fn live_for(
                     stats.hops.load(Relaxed),
                 ];
                 eprintln!(
-                    "frames in={} out={} hops={} voiced={} shaped={} drops={} discarded={} underruns={} late={} held={} faded={} limited={} max_us={}",
+                    "frames in={} out={} hops={} voiced={} shaped={} drops={} discarded={} underruns={} late={} held={} faded={} limited={} max_us={} bridged={}",
                     current[0], current[1], current[2],
                     stats.voiced.load(Relaxed),
                     stats.shaped.load(Relaxed),
@@ -213,7 +213,8 @@ pub fn live_for(
                     stats.held.load(Relaxed),
                     stats.faded.load(Relaxed),
                     stats.limited.load(Relaxed),
-                    stats.peak_us.load(Relaxed)
+                    stats.peak_us.load(Relaxed),
+                    stats.bridged.load(Relaxed)
                 );
                 if last.elapsed().as_secs() >= 2 && current.iter().zip(counts).any(|(x, y)| *x == y)
                 {

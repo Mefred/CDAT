@@ -215,6 +215,8 @@ fn envelope_gains(
 pub enum Budget {
     Full,
     HoldFilter,
+    /// Skip analysis and propagate a reliable voiced track for at most 10 ms.
+    HoldTrack,
     FadeToDry,
 }
 
@@ -304,7 +306,25 @@ impl Engine {
     pub fn process(&mut self, input: &Block) -> Block {
         self.process_with_budget(input, Budget::Full)
     }
+    /// A missed deadline must never start a pitch track or extend an
+    /// already weak track beyond four hops since reliable evidence.
+    pub fn emergency_budget(&self) -> Budget {
+        if self.pitch
+            && self.baseline.previous.is_some()
+            && self.baseline.pending.is_none()
+            && self.baseline.missed < 4
+        {
+            Budget::HoldTrack
+        } else {
+            Budget::FadeToDry
+        }
+    }
     pub fn process_with_budget(&mut self, input: &Block, budget: Budget) -> Block {
+        let budget = if budget == Budget::HoldTrack {
+            self.emergency_budget()
+        } else {
+            budget
+        };
         let clean = input.map(|x| if x.is_finite() { x.clamp(-1., 1.) } else { 0. });
         if self.strength == 0. {
             return self.bank.process(&clean, |_, _, _| {});
@@ -319,7 +339,7 @@ impl Engine {
         let mut period = None;
 
         let (base, eligible) = self.bank.process_pair(&clean, |start, bins, branch| {
-            if budget == Budget::FadeToDry {
+            if matches!(budget, Budget::FadeToDry | Budget::HoldTrack) {
                 self.separator.reset();
                 self.noise = noise::Shaper::default();
                 return;
@@ -391,6 +411,11 @@ impl Engine {
             let track = if budget == Budget::FadeToDry {
                 self.baseline.reset_track();
                 None
+            } else if budget == Budget::HoldTrack {
+                // Use new waveform samples but keep the last pitch ratio and
+                // advancing grain clock. No invented observations enter the fit.
+                self.baseline.missed += 1;
+                self.baseline.previous
             } else {
                 self.baseline.track(period, p.pitch, self.strength)
             };

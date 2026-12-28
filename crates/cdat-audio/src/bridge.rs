@@ -23,6 +23,7 @@ pub struct Stats {
     pub late: AtomicUsize,
     pub held: AtomicUsize,
     pub faded: AtomicUsize,
+    pub bridged: AtomicUsize,
     pub voiced: AtomicUsize,
     pub shaped: AtomicUsize,
     pub limited: AtomicUsize,
@@ -212,7 +213,7 @@ impl Worker {
     fn budget(&mut self) -> Budget {
         if self.emergency > 0 {
             self.emergency -= 1;
-            Budget::FadeToDry
+            self.engine.emergency_budget()
         } else if self.hold > 0 {
             self.hold -= 1;
             Budget::HoldFilter
@@ -253,6 +254,9 @@ impl Worker {
         self.stats
             .held
             .fetch_add(usize::from(budget == Budget::HoldFilter), Relaxed);
+        self.stats
+            .bridged
+            .fetch_add(usize::from(budget == Budget::HoldTrack), Relaxed);
         self.stats
             .faded
             .fetch_add(usize::from(budget == Budget::FadeToDry), Relaxed);

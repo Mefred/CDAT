@@ -12,7 +12,7 @@ Playback starts after five queued hops by default. At matched 120-frame callback
 
 ## Overload and monitoring
 
-The engine uses fixed work budgets for offline conversion. In live operation a hop taking 2 ms or more triggers eight hops of FIR reuse. A missed 2.5 ms deadline during reduced processing triggers four hops without fresh analysis. The synthesis weight ramps down by at most 0.25 per hop, preserving WOLA delay and letting the source through. **Conversion can expose the original voice**, including when coverage is poor.
+The engine uses fixed work budgets for offline conversion. In live operation a hop taking 2 ms or more triggers eight hops of FIR reuse. A missed 2.5 ms deadline during reduced processing triggers four hops without fresh analysis. When a reliable pitch track is available with no unresolved pitch jump, the worker advances the grain clock on fresh input using the last reliable pitch pair. This lasts at most four hops from the last reliable period, including previously missed observations. The pitch histogram and spectral statistics stay frozen. Otherwise the worker fades to dry, reducing synthesis weight by at most 0.25 per hop. Both paths preserve WOLA delay. **Conversion can expose the original voice**, including when coverage is poor.
 
 An empty output queue causes exponential decay toward silence, followed by re-priming and a 64-frame fade-in. Input overflow discards queued samples on both sides of the worker and resets overlap, oscillator, filter, correspondence and analysis history. The pitch baseline and counters survive. This avoids replaying a backlog after a long interruption. A severe stall can still cause an audible gap.
 
@@ -23,7 +23,8 @@ An empty output queue causes exponential decay toward silence, followed by re-pr
 |shaped|Analysis frames with supported turbulence transport, including partial startup and flush frames|
 |drops, discarded|Internal samples rejected on capture and queued samples cleared on recovery|
 |underruns|Playback starvation events after startup|
-|late, held, faded|Late worker hops, FIR reuse hops and emergency hops|
+|late, held|Late worker hops and FIR reuse hops|
+|bridged, faded|Emergency hops carrying the last pitch pair and emergency hops fading toward the microphone signal|
 |limited|Converted samples clipped at ±0.98|
 |max_us|Maximum observed worker processing time in microseconds|
 
