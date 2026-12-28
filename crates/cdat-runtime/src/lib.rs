@@ -66,11 +66,16 @@ impl Baseline {
             x
         });
         self.frames = self.frames.saturating_add(1);
-        let range = if self.frames < 400 || hi - lo < 0.08 {
-            1.
+        let (span, goal) = if x < mid {
+            (mid - lo, (target[1] / target[0]).ln())
         } else {
-            ((target[2] / target[0]).ln() / (hi - lo)).clamp(0.72, 1.2)
+            (hi - mid, (target[2] / target[1]).ln())
         };
+        // Ramp in separately for the low and high registers. A speaker who
+        // has yet to use one side keeps their own intervals on that side.
+        let evidence = ((self.frames as f32 - 160.) / 480.).clamp(0., 1.)
+            * ((span - 0.04) / 0.06).clamp(0., 1.);
+        let range = 1. + evidence * ((goal / span.max(0.04)).clamp(0.58, 1.32) - 1.);
         let shift = (target[1].ln() + range * (x - mid) - x).clamp(-1., 1.);
         (x + shift).exp().clamp(60., 500.)
     }
@@ -646,4 +651,25 @@ fn fixed_pitch_envelope_is_independent_of_recording_level() {
     let a = gains(src);
     assert_eq!(a, gains(src.map(|x| x * 0.125)));
     assert!(a[50..].iter().all(|x| *x == 1.));
+}
+
+#[test]
+fn separate_registers_map_asymmetric_intervals_and_keep_unseen_motion() {
+    let mut b = Baseline::default();
+    let target = [150., 180., 225.];
+    for _ in 0..200 {
+        for f in [120., 150., 150., 150., 180.] {
+            b.map(f, target, 1.);
+        }
+    }
+    for (x, y) in [(120., 150.), (150., 180.), (180., 225.)] {
+        assert!((b.map(x, target, 1.) - y).abs() < 0.1);
+    }
+    let mut b = Baseline::default();
+    for _ in 0..400 {
+        b.map(120., target, 1.);
+        b.map(150., target, 1.);
+        b.map(150., target, 1.);
+    }
+    assert!((b.map(165., target, 1.) - 198.).abs() < 0.1);
 }

@@ -141,6 +141,48 @@ fn read(buf: &[f32; HISTORY], position: f32) -> f32 {
     b + t * (slope + t * (bend + t * cubic))
 }
 
+// A 23 ms pitch estimate can miss the local period during a glide.
+// Register neighboring pulse shapes around the current synthesis mark.
+fn register(buf: &[f32; HISTORY], center: f32, lag: f32) -> f32 {
+    let a = center.round() as usize;
+    let b = a + lag.round() as usize;
+    let radius = ((lag * 0.05) as usize).min(24);
+    if a < 96 || b + 96 + radius >= HISTORY {
+        return 0.;
+    }
+    let score = |start: usize| {
+        let mut product = 0.;
+        let mut power = 1e-8;
+        for i in (0..192).step_by(3) {
+            let x = buf[a - 96 + i];
+            let y = buf[start - 96 + i];
+            product += x * y;
+            power += x * x + y * y;
+        }
+        2. * product / power
+    };
+    let initial = score(b);
+    if initial > 0.985 {
+        return 0.;
+    }
+    let mut best = initial.max(0.60);
+    let mut pos = b;
+    for j in (b - radius..=b + radius).step_by(2) {
+        let v = score(j);
+        if v > best {
+            best = v;
+            pos = j;
+        }
+    }
+    if best < initial + 0.025 || pos == b {
+        return 0.;
+    }
+    let l = score(pos - 1);
+    let r = score(pos + 1);
+    let delta = (0.5 * (r - l) / (2. * best - r - l).max(1e-6)).clamp(-1., 1.);
+    (pos - a) as f32 + delta - lag
+}
+
 impl Grains {
     fn advance(&mut self, source: f32, target: f32) {
         self.left = self.right;
@@ -200,6 +242,12 @@ impl Grains {
                 self.age -= self.duration;
                 if source > 0. {
                     self.advance(source, target);
+                    let jump = self.right + self.duration - self.left;
+                    if jump > 1. && (source / target - 1.).abs() > 0.08 {
+                        let center = (WINDOW + i) as f32 + self.left - self.age;
+                        let shift = register(buf, center, jump);
+                        self.right = (self.right + shift).clamp(-400., 400.);
+                    }
                 } else {
                     self.left = self.right;
                 }
@@ -389,4 +437,38 @@ fn changes_resonance_without_moving_the_pulse_train() {
     }
     let [fundamental, old, new] = sums.map(|[s, c]| s.hypot(c) / 4800.);
     assert!(fundamental > 0.9 && new > 0.9 && old < 0.1);
+}
+
+#[test]
+fn register_tracks_local_cycle_and_rejects_silence_and_edges() {
+    let x = std::array::from_fn(|i| {
+        let t = TAU * i as f32 / 320.;
+        0.2 * (t.sin() + 0.8 * (5. * t).sin())
+    });
+    for estimate in [309., 331.] {
+        let lag = estimate + register(&x, 960., estimate);
+        assert!((lag - 320.).abs() < 0.25, "{lag}");
+    }
+    assert_eq!(register(&x, 960., 320.), 0.);
+    assert_eq!(register(&[0.; HISTORY], 960., 309.), 0.);
+    assert_eq!(register(&x, 1400., 800.), 0.);
+}
+
+#[test]
+fn extreme_glides_keep_grain_reads_within_history() {
+    let mut state = Grains::default();
+    let mut x = [0.; HISTORY];
+    let mut phase = 0_f32;
+    for i in 0..1200 {
+        let hz = 280. + 220. * (i as f32 * 0.07).sin();
+        let target = 280. - 220. * (i as f32 * 0.31).cos();
+        x.copy_within(HOP.., 0);
+        for y in &mut x[HISTORY - HOP..] {
+            phase += TAU * hz / RATE as f32;
+            *y = phase.sin();
+        }
+        let block = state.warped(&x, Some((hz, target, 1.)), 0.22);
+        assert!(block.iter().all(|v| v.is_finite()));
+        assert!(state.left.abs() <= 400. && state.right.abs() <= 400.);
+    }
 }
