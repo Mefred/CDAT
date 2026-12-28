@@ -1,0 +1,43 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CDAT · Listening comparison</title>
+<style>
+*{box-sizing:border-box}body{background:#f3f2ec;color:#122f33;font:16px/1.5 system-ui;margin:0}
+main{max-width:740px;margin:auto;padding:36px 18px}header{font-size:13px;letter-spacing:.13em;font-weight:700}
+h1{letter-spacing:-.04em;line-height:1.15}h2{font-size:18px;margin-top:0}
+section{padding:20px;background:white;border-radius:15px;margin:18px 0;border:1px solid #d4dddd}
+button,select{color:inherit;padding:10px 15px;background:white;border:1px solid #94adab;border-radius:9px;font:inherit;cursor:pointer}
+button[aria-pressed=true]{background:#115b58;color:white}audio,select{display:block;width:100%;margin:12px 0}
+nav{display:flex;gap:8px;flex-wrap:wrap}small,footer{font-size:14px;color:#415d61}summary{cursor:pointer}
+</style><main>
+<header>CDAT &nbsp; / &nbsp; PRIVATE AUDIO</header>
+<h1>Which voice sounds closer?</h1>
+<p>Play the reference, then switch between A and B mid-sentence. Listen first for the speaker’s identity, then for natural vowels, breaths and consonants.</p>
+<section><h2>Target voice</h2><audio id="reference" controls></audio></section>
+<section><h2>Same reading, two conversions</h2>
+<select id="reader" aria-label="Source recording">OPTIONS_HTML</select>
+<nav><button data-v="A">A</button><button data-v="B">B</button><button data-v="S">Source</button></nav>
+<audio id="player" controls></audio>
+<details id="key"><summary>Reveal this pair</summary><p id="answer"></p></details></section>
+<footer>Each pair is shuffled independently. The source and both conversions share the same RMS level within each trial. Playback is local at 16 kHz. This file contains the private reference and all comparison clips.<p>CREDITS_TEXT</p></footer>
+</main><script>
+const clips=CLIPS_JSON, answers=ANSWERS_JSON;
+const ref=document.querySelector('#reference'),p=document.querySelector('#player'),r=document.querySelector('#reader'),buttons=[...document.querySelectorAll('button')];
+const src=k=>'data:audio/wav;base64,'+clips[k];
+ref.src=src('ref');
+ref.onplay=()=>p.pause();p.onplay=()=>ref.pause();
+function swap(mode,reset=false){
+ const t=reset?0:p.currentTime,playing=!p.paused;
+ p.src=src(r.value+mode);p.currentTime=t;
+ if(playing)p.play().catch(()=>{});
+ buttons.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.v===mode)));
+ if(reset){
+  document.querySelector('#key').open=false;
+  const [a,b]=answers[r.value];
+  document.querySelector('#answer').textContent='A · '+a+' build     /     B · '+b+' build';
+ }
+}
+r.onchange=()=>swap('A',true);
+buttons.forEach(b=>b.onclick=()=>swap(b.dataset.v));
+swap('A',true);
+</script></html>

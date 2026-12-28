@@ -13,3 +13,11 @@ The standalone experiment follows [Structured Sparse Spectral Transforms, sectio
 This reproduces the core fitting equations independently. The frontend and synthesis are CDAT experiments. They use smoothed 1024-point STFT magnitudes, one global operator, energy gating, bounded gain interpolation and source phase. The paper uses TANDEM-STRAIGHT, voicing labels, HTK and mixture-specific operators. The experiment does not implement their full corpus protocol or change pitch. It is separate from the real-time path.
 
 The recovery test applies a known low-pass tilt to the first and last two seconds, fits on the first pair and scores the last pair. It reports RMS log-magnitude error in bins above a relative reference floor. This isolates a known spectral perturbation. Speaker conversion requires separate evaluation.
+
+## Blind comparison export
+
+```sh
+python research/listen.py --reference target.wav --trial Speaker source.wav previous.wav current.wav --seed 402 --credits "Local speech test" --output comparison.html
+```
+
+Repeat `--trial` for each aligned set. Use lossless WAVs with identical duration. The exporter matches levels within a trial, shuffles the two conversions reproducibly with the supplied seed, and embeds mono 16 kHz clips. Open the file locally to switch at the current timestamp or reveal the labels. It includes the recordings and the answer key. Treat it as private listening material.
