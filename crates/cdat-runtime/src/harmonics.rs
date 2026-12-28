@@ -11,6 +11,36 @@ impl Default for History {
     }
 }
 
+// Local linear fit of harmonic error against relative pitch in semitones.
+// The regularizer attenuates slopes when register coverage is narrow.
+#[derive(Default, Copy, Clone)]
+struct Register {
+    mean: f32,
+    offset: f32,
+    variance: f32,
+    covariance: f32,
+}
+impl Register {
+    fn observe(&mut self, position: f32, error: f32, count: u16) {
+        let rate = 1. / count.min(200) as f32;
+        let x = position - self.mean;
+        let y = (error - self.offset).clamp(-14., 14.);
+        self.mean += rate * x;
+        self.offset += rate * y;
+        self.variance = (1. - rate) * (self.variance + rate * x * x);
+        self.covariance = (1. - rate) * (self.covariance + rate * x * y);
+    }
+    fn correction(&self, position: f32, count: u16) -> f32 {
+        let slope = (self.covariance / (self.variance + 2.)).clamp(-1.8, 1.8);
+        let db = (position - self.mean) * slope;
+        db.clamp(-6., 6.) * (count as f32 / 65.).min(1.)
+    }
+}
+
+fn register_position(hz: f32, median: f32) -> f32 {
+    12. * (hz / median).log2().clamp(-0.5, 0.5)
+}
+
 #[derive(Default)]
 pub(super) struct Harmonics {
     history: History,
@@ -19,6 +49,7 @@ pub(super) struct Harmonics {
     hz: f32,
     filters: [Bell; 3],
     error: [f32; 3],
+    registers: [Register; 3],
     count: u16,
     mix: f32,
 }
@@ -71,8 +102,10 @@ impl Harmonics {
                 if let Some(obs) = levels(&self.history.0, hz) {
                     let desired = target.at(hz / median);
                     self.count = self.count.saturating_add(1);
+                    let position = register_position(hz, median);
                     for j in 0..3 {
                         let diff = desired[j] - obs[j];
+                        self.registers[j].observe(position, diff, self.count);
                         self.error[j] += (diff - self.error[j]).clamp(-4., 4.) * 0.075;
                     }
                 }
@@ -87,11 +120,13 @@ impl Harmonics {
             }
             self.hz += (f - self.hz).clamp(-6., 6.);
         }
+        let position = register_position(self.hz, median);
         let dry = *block;
         for (j, filter) in self.filters.iter_mut().enumerate() {
             filter.center((j + 2) as f32 * self.hz);
-            let db = (self.error[j] * 1.05).clamp(-12., 3.);
-            filter.filter(block, 10f32.powf(db / 20.) - 1., 0.24);
+            let adjust = self.registers[j].correction(position, self.count);
+            let db = (self.error[j] * 1.05 + adjust).clamp(-16., 5.);
+            filter.slew(block, 10f32.powf(db / 20.) - 1., 0.24, 0.06);
         }
         let goal = if pitch.is_some() && budget != Budget::FadeToDry {
             strength
@@ -138,4 +173,25 @@ fn moves_third_harmonic_and_releases_on_overload() {
     state.apply(&mut block, None, target, 200., 1., Budget::FadeToDry);
     assert_eq!(block, [0.1; HOP]);
     assert_eq!(state.count, count);
+}
+
+#[test]
+fn register_fit_is_centered_regularized_and_bounded() {
+    let mut fit = Register::default();
+    for i in 1..=200 {
+        fit.observe(3., -8., i);
+    }
+    assert_eq!(fit.correction(-6., 200), 0.);
+    for slope in [-1., 1.] {
+        let mut fit = Register::default();
+        for i in 1..=200 {
+            let x = if i % 2 == 0 { 3. } else { -3. };
+            fit.observe(x, -2. + slope * x, i);
+        }
+        assert!(fit.correction(0., 200).abs() < 0.01);
+        assert!(fit.correction(3., 200) * slope > 2.);
+        assert!(fit.correction(-3., 200) * slope < -2.);
+        assert_eq!(fit.correction(15., 200).abs(), 6.);
+        assert!(fit.correction(3., 1).abs() < 0.1);
+    }
 }

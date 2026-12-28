@@ -1,3 +1,4 @@
+mod dynamics;
 mod envelope;
 mod harmonics;
 mod noise;
@@ -237,6 +238,7 @@ pub struct Engine {
     strength: f32,
     pitch: bool,
     headroom: f32,
+    dynamics: dynamics::Dynamics,
     pub limited: u64,
     pub max_reduction: f32,
     pub voiced: u64,
@@ -264,6 +266,7 @@ impl Engine {
     pub fn discontinuity(&mut self) {
         self.bank.reset();
         self.headroom = 0.;
+        self.dynamics = dynamics::Dynamics::default();
         self.noise = noise::Shaper::default();
         self.separator.reset();
         self.history.0.fill(0.);
@@ -446,6 +449,19 @@ impl Engine {
         }
         if self.pitch && p.spectrum.is_some() {
             let peak = samples[WINDOW..].iter().fold(0_f32, |p, x| p.max(x.abs()));
+            if p.vowels.is_some() {
+                self.dynamics.apply(
+                    &samples[WINDOW..WINDOW + HOP],
+                    &mut output,
+                    peak,
+                    if rendered_pitch.is_some() {
+                        self.strength
+                    } else {
+                        0.
+                    },
+                    budget,
+                );
+            }
             let reserve = if budget == Budget::FadeToDry {
                 0.
             } else {
