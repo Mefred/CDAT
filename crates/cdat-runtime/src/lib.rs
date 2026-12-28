@@ -346,10 +346,13 @@ impl Engine {
             }
 
             let periodic = period.map_or(0., |e| e.confidence);
-            if self
-                .noise
-                .apply(bins, &masks, &p.noise, self.strength * (1. - periodic))
-            {
+            if self.noise.apply(
+                bins,
+                &masks,
+                &p.noise,
+                self.strength * (1. - periodic),
+                start,
+            ) {
                 self.shaped += 1;
             }
         });

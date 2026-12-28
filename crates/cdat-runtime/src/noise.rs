@@ -54,6 +54,7 @@ impl Shaper {
         masks: &[Mask; BINS],
         regions: &[NoiseRegion],
         strength: f32,
+        start: i64,
     ) -> bool {
         if regions.is_empty() {
             return false;
@@ -90,6 +91,14 @@ impl Shaper {
         if strength == 0. || (weight == 0. && slope == 0.) {
             return false;
         }
+        let deficit = ((self.bias - 0.26) / 0.14).clamp(0., 1.);
+        let mut transfer = 0.;
+        if total >= 200. && deficit > 0. && source[2..5].iter().sum::<f32>() > 0.5 {
+            let missing =
+                ((fraction(&power) - fraction(&source[2..5]) - 0.15) / 0.38).clamp(0., 1.);
+            transfer = strength * (confidence * 2.).min(1.) * deficit * missing;
+            transport(bins, masks, start, transfer);
+        }
         // Interpolate between band centers and taper the upper edge to unity.
         for k in 16..256 {
             let pos = (k - 16) as f32 / 32.;
@@ -103,7 +112,10 @@ impl Shaper {
             let change = self.delta[i] + t * (next - self.delta[i]);
             let f = k as f32 / 32.;
             let taper = ((f - 1.5) * 1.5).clamp(0., 1.) * (6. - f).clamp(0., 1.);
-            let tilt = ((f - 3.25) * 1.6).clamp(-1., 1.) * slope * taper;
+            let mut tilt = ((f - 3.25) * 1.6).clamp(-1., 1.) * slope * taper;
+            if (128..160).contains(&k) {
+                tilt *= 1. - transfer;
+            }
             let mask = masks[k];
             let frication = (mask.turbulence * 1.6)
                 .min(1. - mask.transient - mask.harmonic)
@@ -117,6 +129,30 @@ impl Shaper {
             bins[FFT - k] *= gain;
         }
         true
+    }
+}
+
+// Translate diffuse energy from 3–4.5 kHz into 6–7.5 kHz.
+// A 64-bin shift turns through 7.5 cycles per hop. Alternate the sign
+// so translated components add coherently across overlapping frames.
+fn transport(bins: &mut [C; FFT], masks: &[Mask; BINS], start: i64, amount: f32) {
+    let phase = if start.rem_euclid(16) == 0 { 1. } else { -1. };
+    let support = |m: Mask| {
+        (3. * m.turbulence)
+            .min(1. - m.harmonic - m.transient)
+            .max(0.)
+    };
+    for k in 64..96 {
+        let j = k + 64;
+        let edge = ((k - 63).min(96 - k) as f32 / 4.).min(1.);
+        let (a, b) = (bins[k], bins[j]);
+        let w = support(masks[k]).min(support(masks[j]));
+        let s = 0.92 * phase * amount * w * edge;
+        let c = (1. - s * s).sqrt();
+        bins[k] = a * c - b * s;
+        bins[j] = a * s + b * c;
+        bins[FFT - k] = bins[k].conj();
+        bins[FFT - j] = bins[j].conj();
     }
 }
 
@@ -164,7 +200,7 @@ fn long_term_frication_needs_support_and_spares_transients() {
     let mut out = bins;
     for _ in 0..80 {
         out = bins;
-        eq.apply(&mut out, &mask, &[target], 1.);
+        eq.apply(&mut out, &mask, &[target], 1., 0);
         let mut tmp = bins;
         sparse.apply(
             &mut tmp,
@@ -174,6 +210,7 @@ fn long_term_frication_needs_support_and_spares_transients() {
                 ..target
             }],
             1.,
+            0,
         );
     }
     assert_eq!(sparse.bias, 0.);
@@ -184,4 +221,63 @@ fn long_term_frication_needs_support_and_spares_transients() {
         assert_eq!(out[i], out[FFT - i].conj());
         assert!((0.349..=2.501).contains(&(out[i].re / bins[i].re)));
     }
+}
+
+#[test]
+fn rotation_preserves_pair_energy_and_protects_both_ends() {
+    let mut mask = [Mask {
+        turbulence: 1.,
+        ..Mask::default()
+    }; BINS];
+    let mut bins = [C::default(); FFT];
+    for k in 64..160 {
+        bins[k] = C::new(1. / k as f32, (k as f32).sin());
+        bins[FFT - k] = bins[k].conj();
+    }
+    mask[70] = Mask {
+        harmonic: 1.,
+        ..Mask::default()
+    };
+    mask[144] = Mask {
+        transient: 1.,
+        ..Mask::default()
+    };
+    let mut out = bins;
+    transport(&mut out, &mask, 0, 1.);
+    for k in 64..96 {
+        let power = |x: &[C; FFT]| x[k].norm_sqr() + x[k + 64].norm_sqr();
+        assert!((power(&out) - power(&bins)).abs() < 1e-6);
+        for j in [k, k + 64] {
+            assert_eq!(out[j], out[FFT - j].conj());
+            if k == 70 || k == 80 {
+                assert_eq!(out[j], bins[j]);
+            }
+        }
+    }
+}
+
+#[test]
+fn frequency_translation_stays_coherent_across_wola_hops() {
+    use cdat_core::{DELAY, HOP};
+    use cdat_dsp::Bank;
+    let mask = [Mask {
+        turbulence: 1.,
+        ..Mask::default()
+    }; BINS];
+    let mut bank = Bank::default();
+    let tone =
+        |k: usize, t: usize| (std::f32::consts::TAU * (k * t % FFT) as f32 / FFT as f32).sin();
+    let mut error = 0.;
+    for hop in 0..48 {
+        let block = std::array::from_fn(|i| tone(80, hop * HOP + i));
+        let output = bank.process(&block, |start, _, bins| transport(bins, &mask, start, 1.));
+        if hop >= 16 {
+            for (i, x) in output.iter().enumerate() {
+                let t = hop * HOP + i - DELAY;
+                let expected = (1. - 0.92f32.powi(2)).sqrt() * tone(80, t) + 0.92 * tone(144, t);
+                error += (expected - x).powi(2);
+            }
+        }
+    }
+    assert!((error / (32 * HOP) as f32).sqrt() < 0.01);
 }
