@@ -14,7 +14,11 @@ fn check(spectrum: Option<cdat_core::Spectrum>, upper_formants: Option<[f32; 2]>
         Profile {
             id: [0; 16],
             recordings: 1,
-            frames: if upper_formants.is_some() { 1000 } else { 500 },
+            frames: if upper_formants.is_some() { 2000 } else { 500 },
+            harmonic_db: upper_formants.map(|_| cdat_profile::HarmonicBalance {
+                levels: [[-6., -18., -20.]; 4],
+                counts: [0, 2000, 0],
+            }),
             upper_formants,
             spectrum,
             high_fraction: Some(0.2),

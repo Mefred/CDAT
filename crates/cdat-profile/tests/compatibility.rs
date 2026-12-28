@@ -161,3 +161,39 @@ fn upper_formants_require_spectrum_coverage_and_order() {
         assert!(Profile::decode(&bytes).is_err());
     }
 }
+
+#[test]
+fn conditional_harmonics_validate_coverage_and_fall_back() {
+    let mut p = Profile::decode(REFERENCE).unwrap();
+    let db = cdat_profile::HarmonicBalance {
+        levels: [[-6., -17., -22.], [1.; 3], [-8., -20., -25.], [-20.; 3]],
+        counts: [0, 2000, 0],
+    };
+    assert_eq!(db.at(0.7), db.levels[0]);
+    assert_eq!(db.at(1.5), db.levels[0]);
+    assert!(db.at(1.)[1] < -19.);
+    p.frames = 2000;
+    p.harmonic_db = Some(db);
+    assert!(p.encode().is_err());
+    p.high_fraction = Some(0.2);
+    p.spectrum = Some([1. / 9.; 9]);
+    p.upper_formants = Some([1750., 2875.]);
+    let data = p.encode().unwrap();
+    assert_eq!(data[6], 5);
+    assert_eq!(Profile::decode(&data).unwrap(), p);
+    for (offset, word) in [
+        (64, f32::NAN.to_bits()),
+        (108, 31f32.to_bits()),
+        (112, u32::MAX),
+        (116, 1999),
+    ] {
+        let mut bytes = data.clone();
+        let base = u64::from_le_bytes(bytes[136..144].try_into().unwrap()) as usize;
+        bytes[base + offset..base + offset + 4].copy_from_slice(&word.to_le_bytes());
+        let end = bytes.len() - 32;
+        bytes[end..].fill(0);
+        let hash = Sha256::digest(&bytes);
+        bytes[end..].copy_from_slice(&hash);
+        assert!(Profile::decode(&bytes).is_err());
+    }
+}

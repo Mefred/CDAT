@@ -1,4 +1,4 @@
-//! Canonical CDVP 1.0 through 1.4 subsets. See docs/profile-format.md.
+//! Canonical CDVP 1.0 through 1.5 subsets. See docs/profile-format.md.
 use cdat_core::{MAX_VERTICES, RATE};
 use sha2::{Digest, Sha256};
 
@@ -8,6 +8,30 @@ const IDS: [[u8; 4]; 12] = [
 ];
 pub const LIMIT: usize = 4096;
 type Result<T> = std::result::Result<T, &'static str>;
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HarmonicBalance {
+    /// Global, low, central and high pitch median H2-H4 relative to H1.
+    pub levels: [[f32; 3]; 4],
+    pub counts: [u32; 3],
+}
+impl HarmonicBalance {
+    pub fn at(&self, relative: f32) -> [f32; 3] {
+        let (side, t) = if relative < 1. {
+            (0, (1. - relative) / 0.18)
+        } else {
+            (2, (relative - 1.) / 0.30)
+        };
+        let interpolate = |i: usize, j: usize| {
+            let n = self.counts[i] as f32;
+            let global = self.levels[0][j];
+            global + (self.levels[i + 1][j] - global) * (n / (n + 250.))
+        };
+        std::array::from_fn(|j| {
+            let mid = interpolate(1, j);
+            mid + (interpolate(side, j) - mid) * t.clamp(0., 1.)
+        })
+    }
+}
 #[derive(Debug, Clone, PartialEq)]
 pub struct Profile {
     pub id: [u8; 16],
@@ -15,6 +39,7 @@ pub struct Profile {
     pub frames: u32,
     pub pitch: [f32; 3],
     pub rms: f32,
+    pub harmonic_db: Option<HarmonicBalance>,
     pub upper_formants: Option<[f32; 2]>,
     pub spectrum: Option<cdat_core::Spectrum>,
     pub high_fraction: Option<f32>,
@@ -60,6 +85,7 @@ fn layout(n: usize, regions: usize, minor: u8) -> [(usize, usize); 12] {
         (
             1,
             match minor {
+                5 => 124,
                 4 => 28 + 4 * cdat_core::VOICE_BANDS,
                 3 => 20 + 4 * cdat_core::VOICE_BANDS,
                 2 => 20,
@@ -80,7 +106,9 @@ fn layout(n: usize, regions: usize, minor: u8) -> [(usize, usize); 12] {
 }
 impl Profile {
     pub fn minor(&self) -> u8 {
-        if self.upper_formants.is_some() {
+        if self.harmonic_db.is_some() {
+            5
+        } else if self.upper_formants.is_some() {
             4
         } else if self.spectrum.is_some() {
             3
@@ -112,6 +140,19 @@ impl Profile {
                 || (power.iter().sum::<f32>() - 1.).abs() > 1e-5
             {
                 return Err("invalid voiced spectrum");
+            }
+        }
+        if let Some(db) = self.harmonic_db {
+            if self.upper_formants.is_none()
+                || self.frames < 2000
+                || db.counts.iter().map(|&n| u64::from(n)).sum::<u64>() != u64::from(self.frames)
+                || !db
+                    .levels
+                    .iter()
+                    .flatten()
+                    .all(|x| (-60.0..=30.).contains(x))
+            {
+                return Err("invalid harmonic balance");
             }
         }
         if let Some([f2, f3]) = self.upper_formants {
@@ -201,6 +242,14 @@ impl Profile {
                     if let Some(formants) = self.upper_formants {
                         data.extend(floats(&formants));
                     }
+                    if let Some(db) = self.harmonic_db {
+                        for row in db.levels {
+                            data.extend(floats(&row));
+                        }
+                        for count in db.counts {
+                            data.extend(count.to_le_bytes());
+                        }
+                    }
                 }
                 b"CHRT" => {
                     data.extend([1, 0, 0, 0, 3, 0, 0, 0]);
@@ -254,7 +303,7 @@ impl Profile {
     pub fn decode(data: &[u8]) -> Result<Self> {
         if !(832..=LIMIT).contains(&data.len())
             || &data[..6] != b"CDVP\x01\0"
-            || data[6] > 4
+            || data[6] > 5
             || data[7] != 0
         {
             return Err("invalid CDVP size or version");
@@ -282,7 +331,11 @@ impl Profile {
             recordings: word(sections[0], 16),
             frames: word(sections[0], 20),
             pitch: array(sections[1]),
-            upper_formants: (data[6] == 4).then(|| array(&sections[1][56..])),
+            harmonic_db: (data[6] == 5).then(|| HarmonicBalance {
+                levels: std::array::from_fn(|i| array(&sections[1][64 + i * 12..])),
+                counts: std::array::from_fn(|i| word(sections[1], 112 + 4 * i)),
+            }),
+            upper_formants: (data[6] >= 4).then(|| array(&sections[1][56..])),
             spectrum: (data[6] >= 3).then(|| array(&sections[1][20..])),
             high_fraction: (data[6] >= 2).then(|| f32::from_bits(word(sections[1], 16))),
             rms: f32::from_bits(word(sections[1], 12)),
@@ -322,6 +375,7 @@ mod tests {
                 frames: 30,
                 pitch: [100., 120., 150.],
                 rms: 0.2,
+                harmonic_db: None,
                 upper_formants: None,
                 spectrum: None,
                 high_fraction: None,

@@ -22,7 +22,7 @@ impl Bell {
         self.gain = gain;
         self.filter(block, gain, k);
     }
-    fn filter(&mut self, block: &mut Block, goal: f32, k: f32) {
+    pub(super) fn filter(&mut self, block: &mut Block, goal: f32, k: f32) {
         let g = self.g;
         // Trapezoidal state-variable bandpass with unity center response.
         let norm = 1. / (1. + g * (g + k));

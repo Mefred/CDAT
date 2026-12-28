@@ -65,3 +65,13 @@ With CDVP 1.3 or 1.4, use the applied output/input pitch ratio to control the sl
 ## Peak headroom for pitch-enabled CDVP 1.3 and later
 
 Use the peak magnitude in the existing 960-sample input window to reserve gain before a loud syllable. Above 0.78, request a reduction of (peak − 0.78) × strength. Limit the increase in reduction to 0.055 per hop and release by 0.004 per hop. Interpolate per sample after the resonance filters. Emergency fade releases by 0.06 per hop. This adds no buffering. Filter overshoot can still engage the final limiter.
+
+## Register-dependent harmonic balance
+
+The pitch-enabled path measures the rendered waveform after tract filtering. A pre-shift branch gain can color the residual without correcting the shifted harmonics. Only fixed-pitch synthesis uses that branch gain now, with source amplitudes normalized to the same sum as the target and decreasing extrapolation beyond the eighth harmonic.
+
+Every 10 ms at full budget, check that eight consecutive rendered pitch estimates lie within 10% of the center estimate. Project four-sample means over the preceding 20 ms onto H1–H4 with a Hann window. Skip very weak frames and frames lacking a clear fundamental. Compare the three amplitude ratios in dB with the target profile. For each register, interpolate its estimate away from the global level with weight n/(n+250). Interpolate linearly across relative pitch anchors 0.82, 1 and 1.30, clamping outside them. Update 7.5% of each discrepancy with the innovation limited to ±4 dB. This retains fast fluctuations within syllables. The historical estimate resets at a discontinuity.
+
+Apply three phase-continuous state-variable bell filters centered at 2–4 times rendered pitch. Slew the tracked fundamental by at most 6 Hz per hop while engaged. Damping is 0.24. Request 1.05 times the estimated dB correction limited to −12 through +3 dB, with the existing 0.012 linear gain slew. Ramp the blend toward requested strength by up to 0.15 per hop and release by 0.25 when evidence disappears. The extra analysis consumes history only. The measured ratios include tract and recording effects and do not isolate glottal flow.
+
+For all pitch-enabled profiles, taper the requested log shift to zero between magnitudes 0.015 and 0.005 before slew limiting. This avoids slow interpolation drift on already matched, sustained vowels.

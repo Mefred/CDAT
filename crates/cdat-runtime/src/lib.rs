@@ -1,4 +1,5 @@
 mod envelope;
+mod harmonics;
 mod noise;
 mod subpitch;
 mod timbre;
@@ -38,37 +39,6 @@ impl Default for Baseline {
 }
 
 impl Baseline {
-    fn preview_map(&self, hz: f32, target: [f32; 3], strength: f32) -> f32 {
-        if strength <= 0.0 {
-            return hz;
-        }
-        let x = hz.ln();
-        let mut total = 0.0f32;
-        for &m in &self.mass {
-            total += m;
-        }
-        if total <= 1e-6 {
-            return (hz * (target[1] / hz.max(1.)).powf(strength)).clamp(60., 500.);
-        }
-        let [lo, mid, hi] = [0.1f32, 0.5, 0.9].map(|q| {
-            let mut left = q * total;
-            for (&m, &s) in self.mass.iter().zip(&self.sum) {
-                left -= m;
-                if left <= 0. && m > 0. {
-                    return s / m;
-                }
-            }
-            x
-        });
-        let range = if self.frames < 400 || hi - lo < 0.08 {
-            1.
-        } else {
-            ((target[2] / target[0]).ln() / (hi - lo)).clamp(0.72, 1.2)
-        };
-        let shift = (target[1].ln() + range * (x - mid) - x).clamp(-1., 1.) * strength;
-        (x + shift).exp().clamp(60., 500.)
-    }
-
     fn map(&mut self, hz: f32, target: [f32; 3], confidence: f32) -> f32 {
         if confidence < 0.4 {
             return hz;
@@ -159,6 +129,10 @@ impl Baseline {
         // Limit changes to the transposition ratio, leaving the speaker's
         // own pitch movement intact when the histogram median changes bins.
         let mut shift = (mapped / p.hz).ln() * strength;
+        // Suppress sub-perceptual detuning that otherwise accumulates
+        // read offset and interpolation loss across a long steady vowel.
+        let amount = ((shift.abs() - 0.005) / 0.01).clamp(0., 1.);
+        shift *= amount;
         if let Some((source, output, _)) = self.previous {
             let prior = (output / source).ln();
             shift = shift.clamp(prior - 0.006, prior + 0.006);
@@ -183,7 +157,7 @@ fn env_at(freq: f32, pitch: f32, harmonics: [f32; 8]) -> f32 {
             return harmonics[0].max(1e-5);
         }
         let tail = harmonics[7].max(1e-5);
-        let decay = ((h - 8.0) * 0.08).exp();
+        let decay = (-(h - 8.0) * 0.08).exp();
         return (tail * decay).max(1e-6);
     }
     let i = (h - 1.0).clamp(0.0, 7.0);
@@ -204,9 +178,14 @@ fn envelope_gains(
     // Cube-root compressed spectral envelope ratio, smoothed over bands.
     // This is a lightweight structured sparse transport: local nonnegative
     // gains with bounded support and smoothness.
+    let sum = src_harmonics.iter().sum::<f32>().max(1e-9);
+    let src_harmonics = src_harmonics.map(|x| x / sum);
     let mut prev = 1.0f32;
     for (k, gain) in out.iter_mut().enumerate().skip(1) {
         let freq = k as f32 * RATE as f32 / FFT as f32;
+        if freq >= src_pitch.max(tgt_pitch) * 8.5 + 800. {
+            break;
+        }
         let s = env_at(freq, src_pitch, src_harmonics).cbrt();
         let t = env_at(freq, tgt_pitch, tgt_harmonics).cbrt();
         let mut g = (t / s.max(1e-4)).clamp(0.6, 1.7);
@@ -244,6 +223,7 @@ pub struct Engine {
     tract: tract::Tract,
     envelope: envelope::Envelope,
     subpitch: subpitch::Subpitch,
+    harmonics: harmonics::Harmonics,
     timbre: timbre::Timbre,
     baseline: Baseline,
     profile: Option<Profile>,
@@ -286,6 +266,7 @@ impl Engine {
         self.tract = tract::Tract::default();
         self.envelope = envelope::Envelope::default();
         self.subpitch = subpitch::Subpitch::default();
+        self.harmonics = harmonics::Harmonics::default();
         self.timbre = timbre::Timbre::default();
         self.baseline.reset_track();
     }
@@ -305,7 +286,7 @@ impl Engine {
         };
         let mut estimate = None;
         let mut period = None;
-        let mut spectral = [1.0f32; 513];
+
         let (base, eligible) = self.bank.process_pair(&clean, |start, bins, branch| {
             if budget == Budget::FadeToDry {
                 self.separator.reset();
@@ -322,27 +303,20 @@ impl Engine {
             let pitch = period.map(|e| (e.hz, e.confidence));
             let masks = self.separator.analyze(bins, pitch);
             branch.copy_from_slice(bins);
-            // Keep most stochastic residual in the uncolored base path to avoid
-            // smearing noise through formant/pitch transport.
+            // Keep the transient, turbulence and remaining residual in the base path.
             apply_mask(branch, &masks, |m| m.harmonic + 0.25 * m.residual);
 
-            // Structured spectral envelope transport (sparse local gain in freq domain).
-            // Uses source/target harmonic envelopes in cube-root domain with bounded
-            // local support to move timbre without disturbing phase or transients.
-            if let Some(e) = estimate {
+            // This envelope is defined on the unshifted frequency grid.
+            // Pitched mode measures the rendered harmonics downstream instead.
+            if let Some(e) = estimate.filter(|_| !self.pitch) {
                 let conf = (e.confidence * self.strength).clamp(0., 1.);
                 if conf > 0.01 {
                     let v = self.solver.peek(p, e.formants);
                     // Use vertex confidence softly; far formants still get some transport.
                     let vconf = (conf * (0.25 + 0.75 * v.confidence)).clamp(0., 1.);
                     let src_pitch = e.pitch.max(60.);
-                    let tgt_pitch = if self.pitch {
-                        self.baseline
-                            .preview_map(src_pitch, p.pitch, self.strength)
-                            .max(60.)
-                    } else {
-                        src_pitch
-                    };
+                    let tgt_pitch = src_pitch;
+                    let mut spectral = [1.0f32; 513];
                     envelope_gains(
                         &mut spectral,
                         src_pitch,
@@ -378,6 +352,7 @@ impl Engine {
             (e, v)
         });
         let refit = budget == Budget::Full;
+        let mut rendered_pitch = None;
         let wet = if self.pitch {
             let track = if budget == Budget::FadeToDry {
                 self.baseline.reset_track();
@@ -391,6 +366,7 @@ impl Engine {
             ) {
                 self.tract.observe(e.formants, target);
             }
+            rendered_pitch = track.map(|(_, b, _)| b);
             let warp = p.upper_formants.map_or(0., |t| self.tract.warp(t)) * self.strength;
             let delta = self.grains.warped(samples, track, warp);
             let shifted = std::array::from_fn(|i| eligible[i] + delta[i]);
@@ -436,6 +412,16 @@ impl Engine {
         }
         if self.pitch && p.upper_formants.is_some() {
             self.tract.apply(&mut output, self.strength, budget);
+        }
+        if let Some(balance) = p.harmonic_db.filter(|_| self.pitch) {
+            self.harmonics.apply(
+                &mut output,
+                rendered_pitch,
+                balance,
+                p.pitch[1],
+                self.strength,
+                budget,
+            );
         }
         if self.pitch && p.spectrum.is_some() {
             let peak = samples[WINDOW..].iter().fold(0_f32, |p, x| p.max(x.abs()));
@@ -592,6 +578,7 @@ fn loud_input_reserves_headroom_and_emergency_releases_it() {
             rms: 0.1,
             high_fraction: Some(0.2),
             spectrum: Some([1. / 9.; 9]),
+            harmonic_db: None,
             upper_formants: None,
             noise: vec![],
             vertices: vec![cdat_profile::Vertex {
@@ -615,4 +602,34 @@ fn loud_input_reserves_headroom_and_emergency_releases_it() {
     engine.process(&[1.; HOP]);
     engine.discontinuity();
     assert_eq!(engine.headroom, 0.);
+}
+
+#[test]
+fn near_unison_stays_aligned_without_preventing_later_motion() {
+    let mut b = Baseline::default();
+    let p = Period {
+        hz: 170.,
+        confidence: 1.,
+        start: 0,
+    };
+    let same = b.track(Some(p), [165., 170.1, 175.], 1.).unwrap();
+    assert_eq!(same.0, same.1);
+    for _ in 0..40 {
+        b.track(Some(p), [185., 200., 225.], 1.);
+    }
+    assert!((b.previous.unwrap().1 - 200.).abs() < 0.01);
+}
+
+#[test]
+fn fixed_pitch_envelope_is_independent_of_recording_level() {
+    let src = [0.125; 8];
+    let target = [0.25, 0.25, 0.25, 0.05, 0.05, 0.05, 0.05, 0.05];
+    let gains = |x| {
+        let mut out = [1.; 513];
+        envelope_gains(&mut out, 150., 150., x, target, 1.);
+        out
+    };
+    let a = gains(src);
+    assert_eq!(a, gains(src.map(|x| x * 0.125)));
+    assert!(a[50..].iter().all(|x| *x == 1.));
 }

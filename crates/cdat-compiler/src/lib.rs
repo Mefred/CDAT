@@ -133,7 +133,32 @@ impl Compiler {
                 vertex.formants[i]
             })
         });
+        // Use the complete corpus, since the sparse vertices overrepresent
+        // unusual vowels. Take ratios within each frame before pooling.
+        let harmonic_db = (n >= 2000 && upper_formants.is_some()).then(|| {
+            let mut groups: [Vec<[f32; 3]>; 3] = std::array::from_fn(|_| Vec::new());
+            for (hz, _, v) in &self.frames {
+                let r = *hz as f32 / pitch[1];
+                let bucket = usize::from(r >= 0.9) + usize::from(r > 1.15);
+                groups[bucket].push([1, 2, 3].map(|i| v.harmonics[i] / v.harmonics[0].max(1e-6)));
+            }
+            let median = |mut rows: Vec<[f32; 3]>| {
+                let mid = rows.len() / 2;
+                [0, 1, 2].map(|i| {
+                    let (_, v, _) = rows.select_nth_unstable_by(mid, |a, b| a[i].total_cmp(&b[i]));
+                    (20. * v[i].max(0.001).log10()).clamp(-60., 30.)
+                })
+            };
+            let global = median(groups.iter().flatten().copied().collect());
+            let counts = groups.each_ref().map(|g| g.len() as u32);
+            let [low, mid, high] = groups.map(|g| if g.is_empty() { global } else { median(g) });
+            cdat_profile::HarmonicBalance {
+                levels: [global, low, mid, high],
+                counts,
+            }
+        });
         let p = Profile {
+            harmonic_db,
             upper_formants,
             spectrum,
             high_fraction,
@@ -178,4 +203,24 @@ fn sustained_coverage_enables_repeatable_balance() {
         extended.upper_formants,
         Some([p.vertices[0].formants[1], p.vertices[0].formants[2]])
     );
+}
+
+#[test]
+fn sustained_pitch_uses_global_fallback_for_unseen_registers() {
+    let tone: Vec<_> = (0..(HISTORY + 1999 * 4 * HOP))
+        .map(|i| {
+            let phase = std::f64::consts::TAU * i as f64 / 384.;
+            0.1 * (phase.sin() + (4. * phase).sin() + (12. * phase).sin() + (20. * phase).sin())
+        })
+        .collect();
+    let mut compiler = Compiler::default();
+    compiler.add(&tone).unwrap();
+    let p = compiler.finish().unwrap();
+    let h = p.harmonic_db.unwrap();
+    assert_eq!(p.minor(), 5);
+    assert_eq!(h.counts, [0, 2000, 0]);
+    assert_eq!(h.levels[0], h.levels[1]);
+    assert_eq!(h.levels[0], h.levels[3]);
+    assert!(h.levels[0][2].abs() < 0.1);
+    assert_eq!(Profile::decode(&p.encode().unwrap()).unwrap(), p);
 }

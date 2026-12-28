@@ -1,4 +1,4 @@
-# CDVP 1.0 through 1.4
+# CDVP 1.0 through 1.5
 
 ## CDVP 1.0 oral layout
 
@@ -55,3 +55,9 @@ Use the final 960 samples of each accepted oral window at the compiler's 10 ms c
 Minor 4 extends BASE to one 64-byte record. Bytes 0–55 retain all 1.3 fields. The two appended little-endian f32 values at offsets 56 and 60 are the independent upper medians of the second and third LPC peaks in Hz. Select element floor(N/2) in each sorted coordinate over all accepted oral observations, including repeated points. Rare extreme vertices would bias these estimates if used in place of the whole corpus.
 
 Require at least 1,000 accepted frames, finite F2 in 500–3500 Hz and F3 in 1300–5000 Hz with a gap of at least 100 Hz. Keep the 1.3 spectrum and coverage checks. The fields occupy the remaining alignment gap. Older readers reject this version. Neither a phonetic label nor a measured vocal tract length can be inferred from these statistics alone.
+
+## CDVP 1.5 conditional harmonic balance
+
+Minor 5 requires the 1.4 fields and 2,000 or more accepted oral frames. BASE grows to 124 bytes. Offsets 64, 76, 88 and 100 hold three little-endian f32 levels each. Each triple gives H2, H3 and H4 relative to H1 in dB, first globally, then for low, middle and high register. The register boundaries are 0.90 and 1.15 times the target median pitch. Equality belongs to the middle. Each ratio uses the frame's normalized harmonic proportions with H1 floored at 1e-6. Take the upper median of each ratio independently, convert with 20 log10 and clamp to −60 through +30 dB. For empty groups copy the global estimate. The last three u32 values (112, 116 and 120) are group counts, which must sum to the total accepted count. All levels must be finite and in range.
+
+The reader preserves older canonical encodings. Recompile recordings to enable this feature. Previous readers will reject the new minor version.
