@@ -38,6 +38,11 @@ impl Default for Matcher {
 }
 
 impl Matcher {
+    pub(super) fn seed(&mut self, prior: Self) {
+        self.mean = prior.mean;
+        self.variance = prior.variance;
+        self.count = prior.count;
+    }
     fn learn(&mut self, obs: Envelope, target: &VowelStats) {
         self.count = self.count.saturating_add(1);
         let rate = 1. / self.count.min(300) as f32;

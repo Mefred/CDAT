@@ -12,6 +12,10 @@ pub(super) struct Dynamics {
 }
 
 impl Dynamics {
+    pub(super) fn seed(&mut self, prior: Self) {
+        self.mean = prior.mean;
+        self.weight = prior.weight;
+    }
     pub fn apply(
         &mut self,
         source: &[f32],

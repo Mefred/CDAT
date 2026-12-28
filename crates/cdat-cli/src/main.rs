@@ -64,14 +64,28 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map(String::as_str).ok_or("missing argument");
     let flag = |key: &str| arg(args.iter().position(|v| v == key).ok_or("missing option")? + 1);
+    let calibrate = args.iter().any(|a| a == "--source-reference");
+    if calibrate
+        && (args.iter().any(|a| a == "--no-pitch" || a == "--bypass")
+            || !matches!(arg(0)?, "convert" | "live" | "benchmark"))
+    {
+        return Err("--source-reference requires pitch-enabled convert, live or benchmark".into());
+    }
     let make_engine = || -> Result<cdat_runtime::Engine> {
         let strength = if args.iter().any(|a| a == "--strength") {
             flag("--strength")?.parse()?
         } else {
             1.
         };
+        let profile = load(flag("--profile")?)?;
+        if calibrate {
+            let reference = input::read(Path::new(flag("--source-reference")?))?;
+            return Ok(cdat_runtime::Engine::calibrated(
+                profile, strength, &reference,
+            )?);
+        }
         Ok(cdat_runtime::Engine::new(
-            load(flag("--profile")?)?,
+            profile,
             strength,
             !args.iter().any(|a| a == "--no-pitch"),
         )?)

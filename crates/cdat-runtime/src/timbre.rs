@@ -73,6 +73,11 @@ impl Default for Timbre {
 }
 
 impl Timbre {
+    pub(super) fn seed(&mut self, prior: Self) {
+        self.power = prior.power;
+        self.goal = prior.goal;
+        self.updates = prior.updates;
+    }
     fn learn(&mut self, bands: Spectrum, target: Spectrum) {
         let energy = bands.iter().sum::<f32>();
         if energy < 1e-4 {

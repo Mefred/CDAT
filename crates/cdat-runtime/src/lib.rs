@@ -272,6 +272,43 @@ impl Engine {
             ..Self::default()
         })
     }
+    /// Estimate source statistics before opening the stream. Discard the
+    /// scratch engine's waveform, overlap, phase, filter state and counters.
+    /// Input is mono 48 kHz. Calibration is outside the real-time path.
+    pub fn calibrated(p: Profile, strength: f32, source: &[f64]) -> Result<Self, &'static str> {
+        if strength == 0. {
+            return Err("source calibration requires positive strength");
+        }
+        let target = p.upper_formants;
+        let mut prior = Self::new(p, strength, true)?;
+        for frame in source.chunks(HOP) {
+            let mut block = [0.; HOP];
+            for (dst, &sample) in block.iter_mut().zip(frame) {
+                *dst = sample as f32;
+            }
+            prior.process(&block);
+        }
+        for _ in 0..prior.delay_samples() / HOP {
+            prior.process(&[0.; HOP]);
+        }
+        if prior.baseline.frames < 200 {
+            return Err("source calibration needs at least 0.5 seconds of reliable pitch");
+        }
+        let mut fresh = Self::new(prior.profile.take().unwrap(), strength, true)?;
+        prior.baseline.reset_track();
+        fresh.baseline = prior.baseline;
+        if let Some(hz) = target {
+            fresh.tract.seed(prior.tract, hz);
+        }
+        fresh.timbre.seed(prior.timbre);
+        fresh.harmonics.seed(prior.harmonics);
+        fresh.vowels.seed(prior.vowels);
+        fresh.dynamics.seed(prior.dynamics);
+        if let (Some(dst), Some(src)) = (&mut fresh.speech, prior.speech) {
+            dst.seed(src);
+        }
+        Ok(fresh)
+    }
     /// Total processing delay, excluding device buffering. Fixed at construction.
     pub fn delay_samples(&self) -> usize {
         DELAY
@@ -652,32 +689,57 @@ fn weak_pitch_can_bridge_but_never_start_or_train_a_track() {
     assert_eq!(tracker.frames, 2);
 }
 
+#[cfg(test)]
+fn test_profile() -> Profile {
+    Profile {
+        id: [0; 16],
+        recordings: 1,
+        frames: 500,
+        pitch: [100., 150., 220.],
+        rms: 0.1,
+        high_fraction: Some(0.2),
+        spectrum: Some([1. / 9.; 9]),
+        speech: None,
+        vowels: None,
+        harmonic_db: None,
+        upper_formants: None,
+        noise: vec![],
+        vertices: vec![cdat_profile::Vertex {
+            formants: [500., 1500., 2500.],
+            confidence: 1.,
+            harmonics: [0.125; 8],
+        }],
+    }
+}
+
+#[test]
+fn calibration_preserves_relative_pitch_without_replaying_the_reference() {
+    let reference: Vec<_> = (0..48023)
+        .map(|n| 0.1 * (std::f64::consts::TAU * n as f64 / 400.).sin())
+        .collect();
+    assert!(Engine::calibrated(test_profile(), 1., &[0.; 30000]).is_err());
+    assert!(Engine::calibrated(test_profile(), 0., &reference).is_err());
+    let mut engine = Engine::calibrated(test_profile(), 1., &reference).unwrap();
+    assert!(engine.baseline.frames >= 350);
+    assert!(engine.baseline.previous.is_none());
+    assert_eq!((engine.voiced, engine.shaped, engine.limited), (0, 0, 0));
+    for _ in 0..40 {
+        assert_eq!(engine.process(&[0.; HOP]), [0.; HOP]);
+    }
+    // First phrase begins 20% above this speaker's normal register.
+    for n in 0..30 {
+        engine.process(&std::array::from_fn(|i| {
+            0.1 * (std::f32::consts::TAU * (n * HOP + i) as f32 * 144. / RATE as f32).sin()
+        }));
+    }
+    let (source, mapped, _) = engine.baseline.previous.unwrap();
+    assert!((source - 144.).abs() < 1.);
+    assert!((mapped - 180.).abs() < 2., "{mapped}");
+}
+
 #[test]
 fn loud_input_reserves_headroom_and_emergency_releases_it() {
-    let mut engine = Engine::new(
-        Profile {
-            id: [0; 16],
-            recordings: 1,
-            frames: 500,
-            pitch: [100., 150., 220.],
-            rms: 0.1,
-            high_fraction: Some(0.2),
-            spectrum: Some([1. / 9.; 9]),
-            speech: None,
-            vowels: None,
-            harmonic_db: None,
-            upper_formants: None,
-            noise: vec![],
-            vertices: vec![cdat_profile::Vertex {
-                formants: [500., 1500., 2500.],
-                confidence: 1.,
-                harmonics: [0.125; 8],
-            }],
-        },
-        1.,
-        true,
-    )
-    .unwrap();
+    let mut engine = Engine::new(test_profile(), 1., true).unwrap();
     for _ in 0..4 {
         engine.process(&[1.; HOP]);
     }

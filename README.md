@@ -47,6 +47,17 @@ Use `--strength 0.7` or `--no-pitch` to adjust conversion. If playback breaks up
 
 Read the [implementation status](docs/implementation-status.md) before evaluating this research prototype.
 
+## Optional source calibration
+
+With a separate recording of the person speaking into the microphone, CDAT can estimate their usual pitch range and spectral balance before the first word. Try 10–20 seconds of varied speech through the same microphone. Keep the target recording separate.
+
+```sh
+target/release/cdat live --profile target.cdvp --source-reference my-voice.wav
+target/release/cdat convert input.wav --profile target.cdvp --source-reference my-voice.wav --output converted.wav
+```
+
+This also works with `benchmark`. Calibration takes place before playback or timing starts and requires positive strength, pitch conversion and at least 200 reliable pitch observations. CDAT keeps only running statistics for this session and continues adapting. Omit the option for the usual automatic adaptation. A mismatched source reference can pull the pitch or color in the wrong direction.
+
 ## Engineering notes
 
 - [Architecture](docs/architecture.md), [DSP](docs/dsp.md) and [mathematics](docs/mathematics.md)

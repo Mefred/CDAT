@@ -82,6 +82,11 @@ fn levels(samples: &[f32; WINDOW], hz: f32) -> Option<[f32; 3]> {
 }
 
 impl Harmonics {
+    pub(super) fn seed(&mut self, prior: Self) {
+        self.error = prior.error;
+        self.registers = prior.registers;
+        self.count = prior.count;
+    }
     pub fn apply(
         &mut self,
         block: &mut Block,

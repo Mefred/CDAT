@@ -68,6 +68,10 @@ pub(super) struct Transport {
     mean: Envelope,
 }
 impl Transport {
+    pub(super) fn seed(&mut self, prior: Self) {
+        self.state = prior.state;
+        self.state.peak = 0.;
+    }
     pub fn new(stats: &SpeechStats) -> Result<Self, &'static str> {
         Ok(Self {
             bank: ShortBank::default(),

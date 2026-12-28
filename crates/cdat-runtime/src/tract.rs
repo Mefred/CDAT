@@ -65,6 +65,15 @@ pub(super) struct Tract {
 }
 
 impl Tract {
+    pub(super) fn seed(&mut self, prior: Self, target: [f32; 2]) {
+        self.updates = prior.updates;
+        for ((pair, old), hz) in self.pairs.iter_mut().zip(prior.pairs).zip(target) {
+            pair.mass = old.mass;
+            pair.center = old.center;
+            pair.cut.center(pair.center);
+            pair.boost.center(hz);
+        }
+    }
     pub fn warp(&self, target: [f32; 2]) -> f32 {
         if self.updates < 80 {
             return 0.;
